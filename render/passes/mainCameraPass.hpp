@@ -26,6 +26,7 @@ namespace XrayEngine
         {
             eMainCameraSubpassBasePass,
             eMainCameraSubpassDeferredLighting,
+            eMainCameraSubpassForwardLighting,
             eMainCameraSubpassCount,
         };
 
@@ -39,7 +40,6 @@ namespace XrayEngine
         enum DescriptorSetLayoutType : uint8_t
         {
             eDescriptorSetLayoutPerFrame,
-            eDescriptorSetLayoutMeshPerMaterial,
             eDescriptorSetLayoutDeferredLighting,
             eDescriptorSetLayoutCount,
         };

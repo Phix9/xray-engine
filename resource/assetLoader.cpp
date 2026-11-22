@@ -1,641 +1,286 @@
-#define TINYGLTF_IMPLEMENTATION
 #define STB_IMAGE_IMPLEMENTATION
-#define STB_IMAGE_WRITE_IMPLEMENTATION
 
 #include "assetLoader.hpp"
+
+#include <sstream>
 
 namespace XrayEngine
 {
     void AssetLoader::LoadModel(std::string filePath,
-                                std::vector<uint32_t> &renderObjects,
-                                std::vector<RenderEntity> &renderEntities,
-                                std::vector<MeshData> &meshDatas,
-                                std::vector<MaterialData> &materialDatas,
-                                std::vector<TextureData> &textureDatas)
+                                std::vector<MeshData> &meshDatas)
     {
-        const size_t dotPosition = filePath.find_last_of('.');
-        std::string extension = dotPosition == std::string::npos ? std::string() : filePath.substr(dotPosition);
+        Assimp::Importer importer;
+        const unsigned int flags = aiProcess_Triangulate | aiProcess_CalcTangentSpace | aiProcess_GenSmoothNormals | aiProcess_JoinIdenticalVertices;
 
-        for (char &character : extension)
+        const aiScene *scene = importer.ReadFile(filePath, flags);
+        if (scene == nullptr || (scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE) != 0 || scene->mRootNode == nullptr)
         {
-            character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+            throw std::runtime_error("Assimp failed to load \"" + filePath + "\": " + importer.GetErrorString());
         }
 
-        if (extension == ".gltf" || extension == ".glb")
+        std::vector<BoundingBox> meshBoundingBoxes(scene->mNumMeshes);
+        for (unsigned int i = 0; i < scene->mNumMeshes; i++)
         {
-            GltfModel gltfModel = LoadGltfModel(filePath, materialDatas, meshDatas, textureDatas);
-
-            const int rootIndex = ProcessGltfModel(gltfModel, gltfModel.scene.node, glm::mat4(1.0f), renderEntities);
-            if (rootIndex >= 0)
-            {
-                renderObjects.push_back(static_cast<uint32_t>(rootIndex));
-            }
+            LoadAiMesh(*scene, i, meshDatas, meshBoundingBoxes);
         }
     }
 
-    GltfModel AssetLoader::LoadGltfModel(std::string filePath, std::vector<MaterialData> &materialDatas, std::vector<MeshData> &meshDatas, std::vector<TextureData> &textureDatas)
+    void AssetLoader::LoadMaterial(std::string filePath, MaterialData &materialData, std::unordered_map<std::string, TextureData> &textureDatas, std::unordered_map<std::string, ShaderModule> &shaderModules)
     {
-        GltfModel result;
-
-        tinygltf::Model gltfModel;
-        tinygltf::TinyGLTF loader;
-        std::string err;
-        std::string warn;
-
-        const bool isBinary = filePath.size() >= 4 && filePath.compare(filePath.size() - 4, 4, ".glb") == 0;
-
-        const bool loaded = isBinary ? loader.LoadBinaryFromFile(&gltfModel, &err, &warn, filePath)
-                                     : loader.LoadASCIIFromFile(&gltfModel, &err, &warn, filePath);
-
-        if (!loaded)
+        std::ifstream file(filePath);
+        if (!file.is_open())
         {
-            throw std::runtime_error("glTF load failed: " + filePath + "\n" + err);
+            throw std::runtime_error("Failed to open material file \"" + filePath + "\"");
         }
 
-        if (gltfModel.scenes.empty())
+        nlohmann::json data;
+        file >> data;
+
+        materialData.pass = ePassDeferredLighting;
+
+        if (data.contains("name") && data["name"].is_string())
         {
-            throw std::runtime_error("glTF: \"" + filePath + "\" defines no scene!");
+            materialData.name = data["name"];
         }
-
-        const tinygltf::Scene& scene = gltfModel.scenes[gltfModel.defaultScene > -1 ? gltfModel.defaultScene : 0];
-
-        if (scene.nodes.empty())
+        if (data.contains("vertexShaderPath") && data["vertexShaderPath"].is_string())
         {
-            throw std::runtime_error("glTF: scene \"" + scene.name + "\" has no root node!");
+            materialData.vertexShaderPath = data["vertexShaderPath"];
         }
-
-        const int rootNodeIndex = scene.nodes[0];
-        if (rootNodeIndex < 0 || rootNodeIndex >= static_cast<int>(gltfModel.nodes.size()))
+        if (data.contains("fragmentShaderPath") && data["fragmentShaderPath"].is_string())
         {
-            throw std::runtime_error("glTF: scene \"" + scene.name + "\" references node " + std::to_string(rootNodeIndex) + " which does not exist!");
+            materialData.fragmentShaderPath = data["fragmentShaderPath"];
         }
-
-        result.scene.node = rootNodeIndex;
-
-        const int meshCount = static_cast<int>(gltfModel.meshes.size());
-        result.meshes.resize(meshCount);
-        for (int i = 0; i < meshCount; i++)
+        if (data.contains("pass") && data["pass"].is_string())
         {
-            result.meshes[i] = LoadGltfMesh(gltfModel, i, meshDatas);
+            materialData.pass = StringToPass(data["pass"]);
         }
-
-        const int nodeCount = static_cast<int>(gltfModel.nodes.size());
-        result.nodes.resize(nodeCount);
-        for (int i = 0; i < nodeCount; i++)
+        if (data.contains("topology") && data["topology"].is_number_integer())
         {
-            result.nodes[i] = LoadGltfNode(gltfModel, i);
+            materialData.topology = static_cast<Topology>(data["topology"]);
         }
-
-        const int textureCount = static_cast<int>(gltfModel.textures.size());
-        std::vector<bool> textureIsSRGB(textureCount, false);
-
-        for (const tinygltf::Material &gltfMaterial : gltfModel.materials)
+        if (data.contains("cullMode") && data["cullMode"].is_number_integer())
         {
-            for (int textureIndex : {gltfMaterial.pbrMetallicRoughness.baseColorTexture.index, gltfMaterial.emissiveTexture.index})
+            materialData.cullMode = static_cast<CullMode>(data["cullMode"]);
+        }
+        if (data.contains("vertexType") && data["vertexType"].is_number_integer())
+        {
+            materialData.vertexType = static_cast<VertexType>(data["vertexType"]);
+        }
+        if (data.contains("polygonMode") && data["polygonMode"].is_number_integer())
+        {
+            materialData.polygonMode = static_cast<PolygonMode>(data["polygonMode"]);
+        }
+        if (data.contains("depthWrite") && data["depthWrite"].is_boolean())
+        {
+            materialData.depthWrite = data["depthWrite"];
+        }
+        if (data.contains("stencil") && data["stencil"].is_object())
+        {
+            if (data["stencil"].contains("front"))
             {
-                if (textureIndex > -1 && textureIndex < textureCount)
+                materialData.stencil.front = ParseStencilFace(data["stencil"]["front"]);
+            }
+            if (data["stencil"].contains("back"))
+            {
+                materialData.stencil.back = ParseStencilFace(data["stencil"]["back"]);
+            }
+        }
+        if (data.contains("scalars") && data["scalars"].is_array())
+        {
+            for (const nlohmann::json &scalar : data["scalars"])
+            {
+                const ShaderStage stage = scalar.contains("stage") ? static_cast<ShaderStage>(scalar["stage"].get<uint32_t>()) : ShaderStage::eUndefined;
+                materialData.setScalar(scalar["name"].get<std::string>(), scalar["value"].get<float>(), stage);
+            }
+        }
+
+        if (data.contains("vectors") && data["vectors"].is_array())
+        {
+            for (const nlohmann::json &vector : data["vectors"])
+            {
+                const ShaderStage stage = vector.contains("stage") ? static_cast<ShaderStage>(vector["stage"].get<uint32_t>()) : ShaderStage::eUndefined;
+
+                glm::vec4 value(0.0f);
+                const std::vector<float> values = vector["value"].get<std::vector<float>>();
+                for (int i = 0; i < values.size() && i < 4; i++)
                 {
-                    textureIsSRGB[textureIndex] = true;
-                }
-            }
-        }
-
-        result.textures.resize(textureCount);
-        for (int i = 0; i < textureCount; i++)
-        {
-            result.textures[i] = LoadGltfTexture(gltfModel, i, textureIsSRGB[i], textureDatas);
-        }
-
-        const int materialCount = static_cast<int>(gltfModel.materials.size());
-        result.materials.resize(materialCount);
-        for (int i = 0; i < materialCount; i++)
-        {
-            result.materials[i] = LoadGltfMaterial(gltfModel, i, result.textures, materialDatas);
-        }
-
-        return result;
-    }
-
-    GltfTexture AssetLoader::LoadGltfTexture(const tinygltf::Model &gltfModel, uint32_t index, bool isSRGB, std::vector<TextureData> &textureDatas)
-    {
-        const tinygltf::Texture &gltfTexture = gltfModel.textures[index];
-
-        GltfTexture texture;
-
-        const int imageIndex = gltfTexture.source;
-        if (imageIndex < 0 || imageIndex >= static_cast<int>(gltfModel.images.size()))
-        {
-            throw std::runtime_error("glTF: texture \"" + gltfTexture.name + "\" has no valid image source!");
-        }
-
-        const tinygltf::Image &gltfImage = gltfModel.images[imageIndex];
-
-        if (gltfImage.width <= 0 || gltfImage.height <= 0 || gltfImage.image.empty())
-        {
-            throw std::runtime_error("glTF: image \"" + gltfImage.name + "\" has no decoded pixel data!");
-        }
-
-        if (gltfImage.component != 4)
-        {
-            throw std::runtime_error("glTF: expected RGBA8 images, got " + std::to_string(gltfImage.component) + " channels!");
-        }
-
-        const size_t byteSize = static_cast<size_t>(gltfImage.width) * static_cast<size_t>(gltfImage.height) * 4;
-        if (gltfImage.image.size() != byteSize)
-        {
-            throw std::runtime_error("glTF: image \"" + gltfImage.name + "\" is not tightly packed 8-bit RGBA!");
-        }
-
-        void *pixels = std::malloc(byteSize);
-        if (pixels == nullptr)
-        {
-            throw std::runtime_error("glTF: out of memory while copying image \"" + gltfImage.name + "\"!");
-        }
-        std::memcpy(pixels, gltfImage.image.data(), byteSize);
-
-        TextureData textureData;
-        textureData.width = static_cast<uint32_t>(gltfImage.width);
-        textureData.height = static_cast<uint32_t>(gltfImage.height);
-        textureData.pixels = pixels;
-        textureData.format = isSRGB ? vk::Format::eR8G8B8A8Srgb : vk::Format::eR8G8B8A8Unorm;
-
-        texture.textureDataIndex = static_cast<int>(textureDatas.size());
-
-        textureDatas.push_back(textureData);
-
-        return texture;
-    }
-
-    GltfMesh AssetLoader::LoadGltfMesh(const tinygltf::Model &gltfModel, uint32_t index, std::vector<MeshData> &meshDatas)
-    {
-        const tinygltf::Mesh &gltfMesh = gltfModel.meshes[index];
-        GltfMesh mesh;
-
-        mesh.name = gltfMesh.name;
-        mesh.primitives.resize(gltfMesh.primitives.size());
-
-        for (int i = 0; i < gltfMesh.primitives.size(); i++)
-        {
-            const tinygltf::Primitive &gltfPrimitive = gltfMesh.primitives[i];
-            GltfPrimitive primitive;
-            MeshData meshData;
-
-            bool hasTangent;
-            bool hasSkin;
-            bool hasIndices = gltfPrimitive.indices > -1;
-
-            glm::vec3 positionMin{};
-            glm::vec3 positionMax{};
-
-            const float *bufferPositions = nullptr;
-            const float *bufferNormals = nullptr;
-            const float *bufferTangents = nullptr;
-            const float *bufferTexCoordSet0 = nullptr;
-            const float *bufferTexCoordSet1 = nullptr;
-            const float *bufferColorSet0 = nullptr;
-            const void *bufferJoints = nullptr;
-            const float *bufferWeights = nullptr;
-
-            int positionByteStride;
-            int normalByteStride;
-            int tangentByteStride;
-            int uv0ByteStride;
-            int uv1ByteStride;
-            int color0ByteStride;
-            int jointByteStride;
-            int weightByteStride;
-
-            int jointComponentType;
-
-            if (gltfPrimitive.mode != -1 && gltfPrimitive.mode != TINYGLTF_MODE_TRIANGLES)
-            {
-                throw std::runtime_error("glTF: only triangle primitives are supported");
-            }
-
-            if (gltfPrimitive.attributes.find("POSITION") == gltfPrimitive.attributes.end())
-            {
-                throw std::runtime_error("glTF: primitive has no POSITION attribute");
-            }
-
-            const tinygltf::Accessor &positionAccessor = gltfModel.accessors[gltfPrimitive.attributes.find("POSITION")->second];
-            const tinygltf::BufferView positionBufferView = gltfModel.bufferViews[positionAccessor.bufferView];
-            bufferPositions = reinterpret_cast<const float *>(&(gltfModel.buffers[positionBufferView.buffer].data[positionAccessor.byteOffset + positionBufferView.byteOffset]));
-            positionByteStride = positionAccessor.ByteStride(positionBufferView) ? (positionAccessor.ByteStride(positionBufferView) / sizeof(float)) : tinygltf::GetNumComponentsInType(TINYGLTF_TYPE_VEC3);
-            
-            positionMin = glm::vec3(positionAccessor.minValues[0], positionAccessor.minValues[1], positionAccessor.minValues[2]);
-            positionMax = glm::vec3(positionAccessor.maxValues[0], positionAccessor.maxValues[1], positionAccessor.maxValues[2]);
-            
-            meshData.vertices.resize(positionAccessor.count);
-
-            if (gltfPrimitive.attributes.find("NORMAL") != gltfPrimitive.attributes.end())
-            {
-                const tinygltf::Accessor &normalAccessor = gltfModel.accessors[gltfPrimitive.attributes.find("NORMAL")->second];
-                const tinygltf::BufferView &normalBufferView = gltfModel.bufferViews[normalAccessor.bufferView];
-                bufferNormals = reinterpret_cast<const float *>(&(gltfModel.buffers[normalBufferView.buffer].data[normalAccessor.byteOffset + normalBufferView.byteOffset]));
-                normalByteStride = normalAccessor.ByteStride(normalBufferView) ? (normalAccessor.ByteStride(normalBufferView) / sizeof(float)) : tinygltf::GetNumComponentsInType(TINYGLTF_TYPE_VEC3);
-            }
-
-            if (gltfPrimitive.attributes.find("TANGENT") != gltfPrimitive.attributes.end())
-            {
-                const tinygltf::Accessor &tangentAccessor = gltfModel.accessors[gltfPrimitive.attributes.find("TANGENT")->second];
-                const tinygltf::BufferView &tangentBufferView = gltfModel.bufferViews[tangentAccessor.bufferView];
-                bufferTangents = reinterpret_cast<const float *>(&(gltfModel.buffers[tangentBufferView.buffer].data[tangentAccessor.byteOffset + tangentBufferView.byteOffset]));
-                tangentByteStride = tangentAccessor.ByteStride(tangentBufferView) ? (tangentAccessor.ByteStride(tangentBufferView) / sizeof(float)) : tinygltf::GetNumComponentsInType(TINYGLTF_TYPE_VEC4);
-            }
-
-            if (gltfPrimitive.attributes.find("TEXCOORD_0") != gltfPrimitive.attributes.end())
-            {
-                const tinygltf::Accessor &uvAccessor = gltfModel.accessors[gltfPrimitive.attributes.find("TEXCOORD_0")->second];
-                const tinygltf::BufferView &uvBufferView = gltfModel.bufferViews[uvAccessor.bufferView];
-                bufferTexCoordSet0 = reinterpret_cast<const float *>(&(gltfModel.buffers[uvBufferView.buffer].data[uvAccessor.byteOffset + uvBufferView.byteOffset]));
-                uv0ByteStride = uvAccessor.ByteStride(uvBufferView) ? (uvAccessor.ByteStride(uvBufferView) / sizeof(float)) : tinygltf::GetNumComponentsInType(TINYGLTF_TYPE_VEC2);
-            }
-
-            // TODO:: Add those unused data to process (maybe)
-            if (gltfPrimitive.attributes.find("TEXCOORD_1") != gltfPrimitive.attributes.end())
-            {
-                const tinygltf::Accessor &uvAccessor = gltfModel.accessors[gltfPrimitive.attributes.find("TEXCOORD_1")->second];
-                const tinygltf::BufferView &uvBufferView = gltfModel.bufferViews[uvAccessor.bufferView];
-                bufferTexCoordSet1 = reinterpret_cast<const float *>(&(gltfModel.buffers[uvBufferView.buffer].data[uvAccessor.byteOffset + uvBufferView.byteOffset]));
-                uv1ByteStride = uvAccessor.ByteStride(uvBufferView) ? (uvAccessor.ByteStride(uvBufferView) / sizeof(float)) : tinygltf::GetNumComponentsInType(TINYGLTF_TYPE_VEC2);
-            }
-
-            if (gltfPrimitive.attributes.find("COLOR_0") != gltfPrimitive.attributes.end())
-            {
-                const tinygltf::Accessor &colorAccessor = gltfModel.accessors[gltfPrimitive.attributes.find("COLOR_0")->second];
-                const tinygltf::BufferView &colorBufferView = gltfModel.bufferViews[colorAccessor.bufferView];
-                bufferColorSet0 = reinterpret_cast<const float *>(&(gltfModel.buffers[colorBufferView.buffer].data[colorAccessor.byteOffset + colorBufferView.byteOffset]));
-                color0ByteStride = colorAccessor.ByteStride(colorBufferView) ? (colorAccessor.ByteStride(colorBufferView) / sizeof(float)) : tinygltf::GetNumComponentsInType(TINYGLTF_TYPE_VEC3);
-            }
-
-            if (gltfPrimitive.attributes.find("JOINTS_0") != gltfPrimitive.attributes.end())
-            {
-                const tinygltf::Accessor &jointAccessor = gltfModel.accessors[gltfPrimitive.attributes.find("JOINTS_0")->second];
-                const tinygltf::BufferView &jointBufferView = gltfModel.bufferViews[jointAccessor.bufferView];
-                bufferJoints = &(gltfModel.buffers[jointBufferView.buffer].data[jointAccessor.byteOffset + jointBufferView.byteOffset]);
-                jointComponentType = jointAccessor.componentType;
-                jointByteStride = jointAccessor.ByteStride(jointBufferView) ? (jointAccessor.ByteStride(jointBufferView) / tinygltf::GetComponentSizeInBytes(jointComponentType)) : tinygltf::GetNumComponentsInType(TINYGLTF_TYPE_VEC4);
-            }
-
-            if (gltfPrimitive.attributes.find("WEIGHTS_0") != gltfPrimitive.attributes.end())
-            {
-                const tinygltf::Accessor &weightAccessor = gltfModel.accessors[gltfPrimitive.attributes.find("WEIGHTS_0")->second];
-                const tinygltf::BufferView &weightBufferView = gltfModel.bufferViews[weightAccessor.bufferView];
-                bufferWeights = reinterpret_cast<const float *>(&(gltfModel.buffers[weightBufferView.buffer].data[weightAccessor.byteOffset + weightBufferView.byteOffset]));
-                weightByteStride = weightAccessor.ByteStride(weightBufferView) ? (weightAccessor.ByteStride(weightBufferView) / sizeof(float)) : tinygltf::GetNumComponentsInType(TINYGLTF_TYPE_VEC4);
-            }
-
-            hasTangent = (bufferTangents != nullptr);
-            hasSkin = (bufferJoints && bufferWeights);
-
-            for (size_t v = 0; v < positionAccessor.count; v++)
-            {
-                MeshVertex vertex;
-
-                vertex.position = glm::make_vec3(&bufferPositions[v * positionByteStride]);
-                vertex.normal = glm::normalize(glm::vec3(bufferNormals ? glm::make_vec3(&bufferNormals[v * normalByteStride]) : glm::vec3(0.0f)));
-                vertex.texCoord = bufferTexCoordSet0 ? glm::make_vec2(&bufferTexCoordSet0[v * uv0ByteStride]) : glm::vec2(0.0f);
-                
-                if(hasTangent)
-                {
-                    vertex.tangent = glm::make_vec4(&bufferTangents[v * tangentByteStride]);
+                    value[i] = values[i];
                 }
 
-                meshData.vertices[v] = vertex;
+                materialData.setVector(vector["name"].get<std::string>(), value, stage);
             }
+        }
 
-            if (hasIndices)
+        const std::string directory = filePath.substr(0, filePath.find_last_of("/\\") + 1);
+
+        if (!materialData.vertexShaderPath.empty())
+        {
+            materialData.vertexShaderPath = directory + materialData.vertexShaderPath;
+        }
+        if (!materialData.fragmentShaderPath.empty())
+        {
+            materialData.fragmentShaderPath = directory + materialData.fragmentShaderPath;
+        }
+
+        const auto loadShaderModule = [&](const std::string &path, shaderc_shader_kind shaderKind)
+        {
+            if (path.empty() || shaderModules.find(path) != shaderModules.end())
             {
-                const tinygltf::Accessor &indexAccessor = gltfModel.accessors[gltfPrimitive.indices > -1 ? gltfPrimitive.indices : 0];
-                const tinygltf::BufferView &indexBufferView = gltfModel.bufferViews[indexAccessor.bufferView];
-                const tinygltf::Buffer &indexBuffer = gltfModel.buffers[indexBufferView.buffer];
-                const void *bufferIndices = &(indexBuffer.data[indexAccessor.byteOffset + indexBufferView.byteOffset]);
-
-                meshData.indices.resize(static_cast<uint32_t>(indexAccessor.count));
-
-                switch (indexAccessor.componentType)
-                {
-                case TINYGLTF_PARAMETER_TYPE_UNSIGNED_INT:
-                {
-                    const uint32_t *buffer = static_cast<const uint32_t *>(bufferIndices);
-                    for (size_t index = 0; index < indexAccessor.count; index++)
-                    {
-                        meshData.indices[index] = buffer[index];
-                    }
-                    break;
-                }
-                case TINYGLTF_PARAMETER_TYPE_UNSIGNED_SHORT:
-                {
-                    const uint16_t *buffer = static_cast<const uint16_t *>(bufferIndices);
-                    for (size_t index = 0; index < indexAccessor.count; index++)
-                    {
-                        meshData.indices[index] = static_cast<uint32_t>(buffer[index]);
-                    }
-                    break;
-                }
-                case TINYGLTF_PARAMETER_TYPE_UNSIGNED_BYTE:
-                {
-                    const uint8_t *buffer = static_cast<const uint8_t *>(bufferIndices);
-                    for (size_t index = 0; index < indexAccessor.count; index++)
-                    {
-                        meshData.indices[index] = static_cast<uint32_t>(buffer[index]);
-                    }
-                    break;
-                }
-                default:
-                    throw std::runtime_error("Index component type " + std::to_string(indexAccessor.componentType) + " not supported!");
-                }
-            }
-            else
-            {
-                meshData.indices.resize(meshData.vertices.size());
-                for (size_t index = 0; index < meshData.indices.size(); index++)
-                {
-                    meshData.indices[index] = static_cast<uint32_t>(index);
-                }
+                return;
             }
 
-            if (!hasTangent)
-            {
-                std::vector<glm::vec3> tangentAccumulators(meshData.vertices.size(), glm::vec3(0.0f));
-                std::vector<glm::vec3> bitangentAccumulators(meshData.vertices.size(), glm::vec3(0.0f));
-
-                for (size_t i = 0; i + 2 < meshData.indices.size(); i += 3)
-                {
-                    const uint32_t i0 = meshData.indices[i + 0];
-                    const uint32_t i1 = meshData.indices[i + 1];
-                    const uint32_t i2 = meshData.indices[i + 2];
-
-                    const MeshVertex &v0 = meshData.vertices[i0];
-                    const MeshVertex &v1 = meshData.vertices[i1];
-                    const MeshVertex &v2 = meshData.vertices[i2];
-
-                    const glm::vec3 edge1 = v1.position - v0.position;
-                    const glm::vec3 edge2 = v2.position - v0.position;
-                    const glm::vec2 deltaUV1 = v1.texCoord - v0.texCoord;
-                    const glm::vec2 deltaUV2 = v2.texCoord - v0.texCoord;
-
-                    const float determinant = deltaUV1.x * deltaUV2.y - deltaUV1.y * deltaUV2.x;
-                    if (std::abs(determinant) < 1e-8f)
-                    {
-                        continue;
-                    }
-
-                    const float r = 1.0f / determinant;
-                    const glm::vec3 tangent = (edge1 * deltaUV2.y - edge2 * deltaUV1.y) * r;
-                    const glm::vec3 bitangent = (edge2 * deltaUV1.x - edge1 * deltaUV2.x) * r;
-
-                    tangentAccumulators[i0] += tangent;
-                    tangentAccumulators[i1] += tangent;
-                    tangentAccumulators[i2] += tangent;
-
-                    bitangentAccumulators[i0] += bitangent;
-                    bitangentAccumulators[i1] += bitangent;
-                    bitangentAccumulators[i2] += bitangent;
-                }
-
-                for (size_t i = 0; i < meshData.vertices.size(); ++i)
-                {
-                    glm::vec3 tangent = tangentAccumulators[i];
-                    const glm::vec3 &normal = meshData.vertices[i].normal;
-
-                    if (glm::dot(tangent, tangent) > 1e-12f)
-                    {
-                        tangent -= normal * glm::dot(normal, tangent);
-                    }
-
-                    const float length = glm::length(tangent);
-                    if (length > 1e-6f)
-                    {
-                        tangent /= length;
-                    }
-                    else
-                    {
-                        const glm::vec3 fallback = std::abs(normal.x) < 0.9f ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
-                        tangent = glm::normalize(fallback - normal * glm::dot(normal, fallback));
-                    }
-
-                    const float handedness = glm::dot(glm::cross(normal, tangent), bitangentAccumulators[i]) < 0.0f ? -1.0f : 1.0f;
-                    meshData.vertices[i].tangent = glm::vec4(tangent, handedness);
-                }
-            }
-
-            primitive.boundingBox.min = positionMin;
-            primitive.boundingBox.max = positionMax;
-            primitive.boundingBox.valid = true;
-
-            primitive.material = gltfPrimitive.material;
-
-            primitive.meshDataIndex = static_cast<int>(meshDatas.size());
-
-            meshDatas.push_back(std::move(meshData));
-
-            mesh.primitives[i] = primitive;
-        }
-
-        for (GltfPrimitive& primitive : mesh.primitives) {
-            if (primitive.boundingBox.valid && !mesh.boundingBox.valid) {
-                mesh.boundingBox = primitive.boundingBox;
-                mesh.boundingBox.valid = true;
-            }
-            mesh.boundingBox.min = glm::min(mesh.boundingBox.min, primitive.boundingBox.min);
-            mesh.boundingBox.max = glm::max(mesh.boundingBox.max, primitive.boundingBox.max);
-        }
-
-        return mesh;
-    }
-
-    GltfNode AssetLoader::LoadGltfNode(const tinygltf::Model &gltfModel, uint32_t index)
-    {
-        const tinygltf::Node &gltfNode = gltfModel.nodes[index];
-        GltfNode node;
-
-        node.index = index;
-        node.name = gltfNode.name;
-        node.matrix = glm::mat4(1.0f);
-
-        glm::vec3 translation = glm::vec3(0.0f);
-        if (gltfNode.translation.size() == 3)
-        {
-            translation = glm::make_vec3(gltfNode.translation.data());
-        }
-
-        glm::quat rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
-        if (gltfNode.rotation.size() == 4)
-        {
-            rotation = glm::make_quat(gltfNode.rotation.data());
-        }
-
-        glm::vec3 scale = glm::vec3(1.0f);
-        if (gltfNode.scale.size() == 3)
-        {
-            scale = glm::make_vec3(gltfNode.scale.data());
-        }
-
-        if (gltfNode.matrix.size() == 16)
-        {
-            node.matrix = glm::make_mat4x4(gltfNode.matrix.data());
-        }
-        else
-        {
-            node.matrix = glm::translate(glm::mat4(1.0f), translation) *
-                          glm::mat4_cast(rotation) *
-                          glm::scale(glm::mat4(1.0f), scale);
-        }
-
-        if (gltfNode.mesh > -1)
-        {
-            if (gltfNode.mesh < gltfModel.meshes.size())
-            {
-                node.mesh = gltfNode.mesh;
-            }
-            else
-            {
-                throw std::runtime_error("glTF: node \"" + gltfNode.name + "\" references mesh " + std::to_string(gltfNode.mesh) + " which does not exist!");
-            }
-        }
-
-        node.children = gltfNode.children;
-
-        return node;
-    }
-
-    GltfMaterial AssetLoader::LoadGltfMaterial(const tinygltf::Model &gltfModel, uint32_t index, const std::vector<GltfTexture> &textures, std::vector<MaterialData> &materialDatas)
-    {
-        const tinygltf::Material &gltfMaterial = gltfModel.materials[index];
-
-        GltfMaterial material;
-        material.name = gltfMaterial.name;
-
-        const tinygltf::PbrMetallicRoughness &pbr = gltfMaterial.pbrMetallicRoughness;
-
-        if (pbr.baseColorFactor.size() == 4)
-        {
-            material.baseColorFactor = glm::vec4(pbr.baseColorFactor[0], pbr.baseColorFactor[1], pbr.baseColorFactor[2], pbr.baseColorFactor[3]);
-        }
-
-        material.metallicFactor = static_cast<float>(pbr.metallicFactor);
-        material.roughnessFactor = static_cast<float>(pbr.roughnessFactor);
-
-        material.baseColorTexture = pbr.baseColorTexture.index;
-        material.metallicRoughnessTexture = pbr.metallicRoughnessTexture.index;
-
-        material.normalTexture = gltfMaterial.normalTexture.index;
-        material.normalScale = static_cast<float>(gltfMaterial.normalTexture.scale);
-
-        material.occlusionTexture = gltfMaterial.occlusionTexture.index;
-        material.occlusionStrength = static_cast<float>(gltfMaterial.occlusionTexture.strength);
-
-        material.emissiveTexture = gltfMaterial.emissiveTexture.index;
-        if (gltfMaterial.emissiveFactor.size() == 3)
-        {
-            material.emissiveFactor = glm::vec3(gltfMaterial.emissiveFactor[0], gltfMaterial.emissiveFactor[1], gltfMaterial.emissiveFactor[2]);
-        }
-
-        for (int textureIndex : {material.baseColorTexture, material.metallicRoughnessTexture, material.normalTexture, material.occlusionTexture, material.emissiveTexture})
-        {
-            if (textureIndex >= static_cast<int>(gltfModel.textures.size()))
-            {
-                throw std::runtime_error("glTF: material \"" + gltfMaterial.name + "\" references texture " + std::to_string(textureIndex) + " which does not exist!");
-            }
-        }
-
-        MaterialData materialData;
-        materialData.name = gltfMaterial.name;
-        materialData.alphaCutoff = static_cast<float>(gltfMaterial.alphaCutoff);
-        materialData.doubleSided = gltfMaterial.doubleSided ? 1u : 0u;
-
-        if (gltfMaterial.alphaMode == "MASK")
-        {
-            materialData.alphaMode = MaterialAlphaMode::eMask;
-        }
-        else if (gltfMaterial.alphaMode == "BLEND")
-        {
-            materialData.alphaMode = MaterialAlphaMode::eBlend;
-        }
-        else
-        {
-            materialData.alphaMode = MaterialAlphaMode::eOpaque;
-        }
-
-        materialData.domain = eRenderDomainDeferredLighting;
-
-        materialData.setVector("baseColorFactor", material.baseColorFactor);
-        materialData.setScalar("metallicFactor", material.metallicFactor);
-        materialData.setScalar("roughnessFactor", material.roughnessFactor);
-        materialData.setScalar("normalScale", material.normalScale);
-        materialData.setScalar("occlusionStrength", material.occlusionStrength);
-        materialData.setVector("emissiveFactor",
-            glm::vec4(material.emissiveFactor.x, material.emissiveFactor.y, material.emissiveFactor.z, 0.0f));
-
-        const auto textureInfo = [&textures](int gltfTextureIndex)
-        {
-            TextureInfoData info;
-            info.textureIndex = gltfTextureIndex >= 0 ? textures[gltfTextureIndex].textureDataIndex : -1;
-            return info;
+            ShaderModule module;
+            module.bytes = ShaderModule::CompileShader(LoadShaderFile(path), shaderKind, path);
+            shaderModules[path] = std::move(module);
         };
+        loadShaderModule(materialData.vertexShaderPath, shaderc_vertex_shader);
+        loadShaderModule(materialData.fragmentShaderPath, shaderc_fragment_shader);
 
-        materialData.setTexture("baseColorTexture", textureInfo(material.baseColorTexture));
-        materialData.setTexture("metallicRoughnessTexture", textureInfo(material.metallicRoughnessTexture));
-        materialData.setTexture("normalTexture", textureInfo(material.normalTexture));
-        materialData.setTexture("occlusionTexture", textureInfo(material.occlusionTexture));
-        materialData.setTexture("emissiveTexture", textureInfo(material.emissiveTexture));
+        if (data.contains("textures") && data["textures"].is_array())
+        {
+            for (const nlohmann::json &texture : data["textures"])
+            {
+                const ShaderStage stage = texture.contains("stage") ? static_cast<ShaderStage>(texture["stage"].get<uint32_t>()) : ShaderStage::eUndefined;
+                const ColorSpace colorSpace = texture["value"].contains("colorSpace")
+                                                  ? static_cast<ColorSpace>(texture["value"]["colorSpace"].get<uint32_t>())
+                                                  : ColorSpace::eLinear;
 
-        materialDatas.push_back(std::move(materialData));
+                TextureInfoData info;
+                info.path = directory + texture["value"]["path"].get<std::string>();
+                if (textureDatas.find(info.path) == textureDatas.end())
+                {
+                    textureDatas[info.path] = LoadTextureFile(info.path, colorSpace);
+                }
 
-        return material;
+                materialData.setTexture(texture["name"].get<std::string>(), info, stage);
+            }
+        }
+    }
+
+    int AssetLoader::LoadAiMesh(const aiScene &scene, uint32_t index, std::vector<MeshData> &meshDatas, std::vector<BoundingBox> &meshBoundingBoxes)
+    {
+        const aiMesh *aiMesh = scene.mMeshes[index];
+
+        MeshData meshData;
+        meshData.vertices.resize(aiMesh->mNumVertices);
+
+        const bool hasNormals = aiMesh->mNormals != nullptr;
+        const bool hasTangents = aiMesh->mTangents != nullptr && aiMesh->mBitangents != nullptr;
+        const bool hasTexCoords = aiMesh->mTextureCoords[0] != nullptr;
+
+        for (unsigned int v = 0; v < aiMesh->mNumVertices; v++)
+        {
+            MeshVertex vertex;
+
+            const aiVector3D &position = aiMesh->mVertices[v];
+            vertex.position = glm::vec3(position.x, position.y, position.z);
+
+            vertex.normal = hasNormals ? glm::normalize(glm::vec3(aiMesh->mNormals[v].x, aiMesh->mNormals[v].y, aiMesh->mNormals[v].z)) : glm::vec3(0.0f);
+
+            vertex.texCoord = hasTexCoords ? glm::vec2(aiMesh->mTextureCoords[0][v].x, 1.0f - aiMesh->mTextureCoords[0][v].y) : glm::vec2(0.0f);
+
+            if (hasTangents)
+            {
+                const glm::vec3 tangent(aiMesh->mTangents[v].x, aiMesh->mTangents[v].y, aiMesh->mTangents[v].z);
+                const glm::vec3 bitangent(aiMesh->mBitangents[v].x, aiMesh->mBitangents[v].y, aiMesh->mBitangents[v].z);
+                const float handedness = glm::dot(glm::cross(vertex.normal, tangent), bitangent) < 0.0f ? -1.0f : 1.0f;
+                vertex.tangent = glm::vec4(tangent, handedness);
+            }
+            else
+            {
+                vertex.tangent = glm::vec4(1.0f, 0.0f, 0.0f, 1.0f);
+            }
+
+            meshData.vertices[v] = vertex;
+        }
+
+        meshData.indices.reserve(aiMesh->mNumFaces * 3);
+        for (unsigned int f = 0; f < aiMesh->mNumFaces; f++)
+        {
+            const aiFace &face = aiMesh->mFaces[f];
+            if (face.mNumIndices < 3)
+            {
+                continue;
+            }
+
+            for (unsigned int i = 0; i < face.mNumIndices; i++)
+            {
+                meshData.indices.push_back(face.mIndices[i]);
+            }
+        }
+
+        BoundingBox boundingBox;
+        if (aiMesh->mNumVertices > 0)
+        {
+            boundingBox.min = glm::vec3(std::numeric_limits<float>::max());
+            boundingBox.max = glm::vec3(-std::numeric_limits<float>::max());
+            for (unsigned int v = 0; v < aiMesh->mNumVertices; v++)
+            {
+                boundingBox.min = glm::min(boundingBox.min, meshData.vertices[v].position);
+                boundingBox.max = glm::max(boundingBox.max, meshData.vertices[v].position);
+            }
+            boundingBox.valid = true;
+        }
+
+        const int meshDataIndex = static_cast<int>(meshDatas.size());
+        meshDatas.push_back(std::move(meshData));
+        meshBoundingBoxes[index] = boundingBox;
+
+        return meshDataIndex;
     }
     
-    int AssetLoader::ProcessGltfModel(const GltfModel &model, int nodeIndex, const glm::mat4 &parentWorld, std::vector<RenderEntity> &renderEntities)
+    Pass AssetLoader::StringToPass(const std::string &value)
     {
-        const GltfNode &node = model.nodes[nodeIndex];
-        const glm::mat4 worldMatrix = parentWorld * node.matrix;
+        if (value == "Forward") return ePassForwardLighting;
+        if (value == "DeferredLighting") return ePassDeferredLighting;
+        if (value == "Transparency") return ePassTransparency;
+        if (value == "PostProcess") return ePassPostProcess;
+        return ePassUndefined;
+    }
 
-        RenderEntity entity;
-        entity.modelMatrix = worldMatrix;
+    StencilFaceState AssetLoader::ParseStencilFace(const nlohmann::json &face)
+    {
+        StencilFaceState state;
+        if (face.contains("stencilValue")) state.stencilValue = face["stencilValue"].get<uint32_t>();
+        if (face.contains("compareMask")) state.compareMask = face["compareMask"].get<uint32_t>();
+        if (face.contains("writeMask")) state.writeMask = face["writeMask"].get<uint32_t>();
+        if (face.contains("compareOperation")) state.compareOperation = static_cast<StencilCompareOperation>(face["compareOperation"].get<uint32_t>());
+        if (face.contains("failOperation")) state.failOperation = static_cast<StencilOperation>(face["failOperation"].get<uint32_t>());
+        if (face.contains("passOperation")) state.passOperation = static_cast<StencilOperation>(face["passOperation"].get<uint32_t>());
+        if (face.contains("depthFailOperation")) state.depthFailOperation = static_cast<StencilOperation>(face["depthFailOperation"].get<uint32_t>());
+        return state;
+    }
 
-        if (node.mesh > -1)
+    TextureData AssetLoader::LoadTextureFile(const std::string &path, ColorSpace colorSpace)
+    {
+        int width = 0;
+        int height = 0;
+        int channels = 0;
+        unsigned char *decoded = stbi_load(path.c_str(), &width, &height, &channels, 4);
+        if (decoded == nullptr)
         {
-            const GltfMesh &mesh = model.meshes[node.mesh];
-
-            if (mesh.primitives.size() == 1)
-            {
-                const GltfPrimitive &primitive = mesh.primitives[0];
-                entity.meshIndex = primitive.meshDataIndex;
-                entity.materialIndex = primitive.material;
-                entity.boundingBox = primitive.boundingBox;
-            }
-            else
-            {
-                for (const GltfPrimitive &primitive : mesh.primitives)
-                {
-                    RenderEntity leaf;
-                    leaf.modelMatrix = worldMatrix;
-                    leaf.meshIndex = primitive.meshDataIndex;
-                    leaf.materialIndex = primitive.material;
-                    leaf.boundingBox = primitive.boundingBox;
-
-                    renderEntities.push_back(std::move(leaf));
-                    entity.children.push_back(static_cast<uint32_t>(renderEntities.size() - 1));
-                }
-            }
+            throw std::runtime_error("Failed to load texture \"" + path + "\": " + stbi_failure_reason());
         }
 
-        for (int childIndex : node.children)
+        TextureData textureData;
+        textureData.width = static_cast<uint32_t>(width);
+        textureData.height = static_cast<uint32_t>(height);
+        textureData.pixels = decoded;
+        textureData.format = colorSpace == ColorSpace::eSRGB ? vk::Format::eR8G8B8A8Srgb : vk::Format::eR8G8B8A8Unorm;
+
+        return textureData;
+    }
+
+    std::string AssetLoader::LoadShaderFile(const std::string &path)
+    {
+        std::ifstream file(path);
+        if (!file.is_open())
         {
-            const int childEntityIndex = ProcessGltfModel(model, childIndex, worldMatrix, renderEntities);
-            if (childEntityIndex >= 0)
-            {
-                entity.children.push_back(static_cast<uint32_t>(childEntityIndex));
-            }
+            throw std::runtime_error("Failed to open shader file \"" + path + "\"");
         }
 
-        if (node.mesh < 0 && entity.children.empty())
-        {
-            return -1;
-        }
-
-        renderEntities.push_back(std::move(entity));
-        return static_cast<int>(renderEntities.size() - 1);
+        std::ostringstream buffer;
+        buffer << file.rdbuf();
+        return buffer.str();
     }
 }

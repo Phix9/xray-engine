@@ -6,6 +6,7 @@
 #include <glm/glm.hpp>
 
 #include "resource/assetLoader.hpp"
+#include "resource/shaderModule.hpp"
 #include "render/interface/vulkanRHI.hpp"
 #include "render/renderData.hpp"
 #include "render/renderScene.hpp"
@@ -13,11 +14,24 @@
 
 namespace XrayEngine
 {
+    enum GlobalDescriptorSetLayoutType : uint8_t
+    {
+        eGlobalDescriptorSetLayoutPerFrame,
+        eGlobalDescriptorSetLayoutPBRMaterial,
+        eGlobalDescriptorSetLayoutCount,
+    };
+
+    enum RenderPassType : uint8_t
+    {
+        eRenderPassTypeMainCamera,
+        eRenderPassTypeCount,
+    };
+
     struct RenderResourceInitInfo
     {
         std::shared_ptr<VulkanRHI> vulkanRHI;
     };
-    
+
     struct RHIMesh
     {
         uint32_t vertexCount{0};
@@ -37,15 +51,26 @@ namespace XrayEngine
         vk::DeviceMemory memory;
     };
 
+    struct MaterialLayout
+    {
+        Pass pass;
+        vk::Pipeline pipeline;
+        vk::PipelineLayout pipelineLayout;
+        vk::DescriptorSetLayout descriptorSetLayout;
+    };
+
     struct RHIMaterial 
-    {   
-        std::vector<int> textureReferences;
+    {
+        MaterialLayout& materialLayout;
+
+        std::vector<std::string> textureReferences;
         
         vk::Buffer materialUniformBuffer;
         vk::DeviceMemory materialUniformBufferMemory;
 
-        vk::DescriptorSetLayout descriptorSetLayout;
         vk::DescriptorSet descriptorSet;
+
+        RHIMaterial(MaterialLayout& layout) : materialLayout(layout) {}
     };
 
     struct Storage
@@ -96,7 +121,7 @@ namespace XrayEngine
         DirectionalLightObject directionalLight;
     };
 
-    struct MeshPerMaterialUniformBufferObject
+    struct MaterialUniformBufferObject
     {
         std::vector<float> uniforms;
     };
@@ -106,19 +131,19 @@ namespace XrayEngine
     public:
         std::shared_ptr<VulkanRHI> vulkanRHI;
 
-        std::vector<RHITexture> texturePool;
-
-        std::vector<RHIMesh> meshes;
-        std::vector<RHIMaterial> materials;
-
+        std::vector<RHIMesh> meshPool;
+        std::unordered_map<std::string, RHIMaterial> materialPool;
+        std::unordered_map<std::string, RHITexture> texturePool;
+        std::unordered_map<std::string, MaterialLayout> materialLayouts;
+        std::unordered_map<std::string, ShaderModule> shaderModules;
+        
+        std::vector<vk::RenderPass> renderPasses{eRenderPassTypeCount};
+        std::vector<vk::DescriptorSetLayout> globalDescriptorSetLayouts{eGlobalDescriptorSetLayoutCount};
+        
         std::vector<uint32_t> renderObjects;
         std::vector<RenderEntity> renderEntities;
 
-        std::vector<MeshData> meshDatas;
-        std::vector<TextureData> textureDatas;
-        std::vector<MaterialData> materialDatas;
-
-        std::vector<std::vector<uint32_t>> renderQueue{eRenderDomainCount};
+        std::vector<std::vector<uint32_t>> renderQueue{ePassCount};
 
         std::vector<RHITexture> defalutTexture;
 
@@ -131,6 +156,7 @@ namespace XrayEngine
         void Initialize(RenderResourceInitInfo initInfo);
         void Quit();
         void CreateModel(std::string filePath);
+        void CreateMaterial(std::string filePath);
         void CreateStorageBuffer();
         void CreateRenderQueue();
         void ResetRingBufferOffset();
@@ -138,8 +164,11 @@ namespace XrayEngine
         void TransitionImageLayout(vk::Image image, vk::ImageLayout oldLayout, vk::ImageLayout newLayout);
 
     private:
-        RHIMesh CreateMesh(const MeshData &meshData);
-        RHITexture CreateTexture(const TextureData &textureData);
-        RHIMaterial CreateMaterial(const MaterialData &materialData);
+        RHIMesh CreateRHIMesh(const MeshData &meshData);
+        RHITexture CreateRHITexture(const TextureData &textureData);
+        RHIMaterial CreateRHIMaterial(const MaterialData &materialData);
+        MaterialLayout CreateMaterialLayout(const MaterialData &materialData);
+
+        void SetupGlobalDescriptorSetLayout();
     };
 }

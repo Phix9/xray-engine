@@ -21,8 +21,6 @@ namespace XrayEngine
 
     void MainCameraPass::Quit()
     {
-        vulkanRHI->DestroyRenderPass(renderPass);
-
         for (const vk::DescriptorSetLayout &layout : descriptorSetLayouts)
         {
             vulkanRHI->DestroyDescriptorSetLayout(layout);
@@ -41,73 +39,6 @@ namespace XrayEngine
 
         vulkanRHI->DestroySampler(sampler);
     }
-
-    /*void MainCameraPass::Draw()
-    {
-        uint32_t perFrameDynamicOffset = RoundUp(renderResource->storage
-                                                     .ringBufferEnds[vulkanRHI->GetCurrentFrameIndex()],
-                                                 renderResource->storage.minStorageBufferOffsetAlignment);
-
-        renderResource->storage.ringBufferEnds[vulkanRHI->GetCurrentFrameIndex()] =
-            perFrameDynamicOffset + sizeof(MeshPerFrameStorageBufferObject);
-
-        (*reinterpret_cast<MeshPerFrameStorageBufferObject *>(
-            reinterpret_cast<uintptr_t>(
-                renderResource->storage.mappedMemory) +
-            perFrameDynamicOffset)) = renderResource->meshPerFrameStorageBufferObject;
-
-        vk::Rect2D renderArea;
-        renderArea.setOffset({0, 0})
-            .setExtent(vulkanRHI->GetSwapchainInfo().extent);
-
-        std::vector<vk::ClearValue> clearValues(eMainCameraPassAttachmentCount);
-        clearValues[eMainCameraPassAttachmentSwapchainImage].setColor({0.0f, 0.0f, 0.0f, 0.0f});
-        clearValues[eMainCameraPassAttachmentDepth].setDepthStencil({1.0f, 0});
-
-        vk::RenderPassBeginInfo beginInfo;
-        beginInfo.setRenderPass(renderPass)
-            .setFramebuffer(swapchainFramebuffers[vulkanRHI->GetCurrentSwapchainImageIndex()])
-            .setRenderArea(renderArea)
-            .setClearValues(clearValues);
-
-        vulkanRHI->CommandBeginRenderPass(vulkanRHI->GetCurrentCommandBuffer(), beginInfo, vk::SubpassContents::eInline);
-
-        std::vector<vk::DescriptorSet> meshDescriptorSets{
-            descriptorSets[eDescriptorSetLayoutPerFrame],
-            descriptorSets[eDescriptorSetLayoutMeshPerMaterial]};
-
-        vulkanRHI->CommandBindDescriptorSet(vulkanRHI->GetCurrentCommandBuffer(), vk::PipelineBindPoint::eGraphics, renderPipelines[eRenderPipelineTypeMeshGBuffer].layout, 0, meshDescriptorSets, {perFrameDynamicOffset});
-
-        vulkanRHI->CommandBindPipeline(vulkanRHI->GetCurrentCommandBuffer(), vk::PipelineBindPoint::eGraphics, renderPipelines[eRenderPipelineTypeMeshGBuffer].pipeline);
-
-        vulkanRHI->CommandSetViewport(vulkanRHI->GetCurrentCommandBuffer(), 0, {vulkanRHI->GetSwapchainInfo().viewport});
-
-        vulkanRHI->CommandSetScissor(vulkanRHI->GetCurrentCommandBuffer(), 0, {vulkanRHI->GetSwapchainInfo().scissor});
-
-        vulkanRHI->CommandBindVertexBuffers(vulkanRHI->GetCurrentCommandBuffer(), 0, {renderResource->rhiMesh.vertexBuffer}, {0});
-
-        vulkanRHI->CommandBindIndexBuffer(vulkanRHI->GetCurrentCommandBuffer(), renderResource->rhiMesh.indexBuffer, 0, vk::IndexType::eUint32);
-
-        vulkanRHI->CommandDrawIndexed(vulkanRHI->GetCurrentCommandBuffer(), renderResource->rhiMesh.indexCount, 1, 0, 0, 0);
-
-        vulkanRHI->CommandNextSubpass(vulkanRHI->GetCurrentCommandBuffer(), vk::SubpassContents::eInline);
-
-        std::vector<vk::DescriptorSet> deferredLightingDescriptorSets{
-            descriptorSets[eDescriptorSetLayoutPerFrame],
-            descriptorSets[eDescriptorSetLayoutDeferredLighting]};
-
-        vulkanRHI->CommandBindPipeline(vulkanRHI->GetCurrentCommandBuffer(), vk::PipelineBindPoint::eGraphics, renderPipelines[eRenderPipelineTypeDeferredLighting].pipeline);
-
-        vulkanRHI->CommandBindDescriptorSet(vulkanRHI->GetCurrentCommandBuffer(), vk::PipelineBindPoint::eGraphics, renderPipelines[eRenderPipelineTypeDeferredLighting].layout, 0, deferredLightingDescriptorSets, {perFrameDynamicOffset});
-
-        vulkanRHI->CommandSetViewport(vulkanRHI->GetCurrentCommandBuffer(), 0, {vulkanRHI->GetSwapchainInfo().viewport});
-
-        vulkanRHI->CommandSetScissor(vulkanRHI->GetCurrentCommandBuffer(), 0, {vulkanRHI->GetSwapchainInfo().scissor});
-
-        vulkanRHI->CommandDraw(vulkanRHI->GetCurrentCommandBuffer(), 3, 1, 0, 0);
-
-        vulkanRHI->CommandEndRenderPass(vulkanRHI->GetCurrentCommandBuffer());
-    }*/
 
     void MainCameraPass::Draw()
     {
@@ -132,7 +63,7 @@ namespace XrayEngine
         clearValues[eMainCameraPassAttachmentDepth].setDepthStencil({1.0f, 0});
 
         vk::RenderPassBeginInfo beginInfo;
-        beginInfo.setRenderPass(renderPass)
+        beginInfo.setRenderPass(renderResource->renderPasses[eRenderPassTypeMainCamera])
             .setFramebuffer(swapchainFramebuffers[vulkanRHI->GetCurrentSwapchainImageIndex()])
             .setRenderArea(renderArea)
             .setClearValues(clearValues);
@@ -142,61 +73,52 @@ namespace XrayEngine
         vulkanRHI->CommandBeginRenderPass(commandBuffer, beginInfo, vk::SubpassContents::eInline);
 
         // Subpass 0: mesh GBuffer pass
-        vulkanRHI->CommandBindPipeline(commandBuffer, vk::PipelineBindPoint::eGraphics,
-                                       renderPipelines[eRenderPipelineTypeMeshGBuffer].pipeline);
-
-        vulkanRHI->CommandSetViewport(commandBuffer, 0, {vulkanRHI->GetSwapchainInfo().viewport});
-        vulkanRHI->CommandSetScissor(commandBuffer, 0, {vulkanRHI->GetSwapchainInfo().scissor});
-
         {
-            std::vector<vk::DescriptorSet> perFrameSets{descriptorSets[eDescriptorSetLayoutPerFrame]};
-            std::vector<uint32_t> perFrameDynamicOffsets{perFrameDynamicOffset};
+            vulkanRHI->CommandBindPipeline(commandBuffer, vk::PipelineBindPoint::eGraphics,
+                                           renderPipelines[eRenderPipelineTypeMeshGBuffer].pipeline);
+
+            vulkanRHI->CommandSetViewport(commandBuffer, 0, {vulkanRHI->GetSwapchainInfo().viewport});
+            vulkanRHI->CommandSetScissor(commandBuffer, 0, {vulkanRHI->GetSwapchainInfo().scissor});
+
             vulkanRHI->CommandBindDescriptorSet(commandBuffer, vk::PipelineBindPoint::eGraphics,
                                                 renderPipelines[eRenderPipelineTypeMeshGBuffer].layout, 0,
-                                                perFrameSets, perFrameDynamicOffsets);
+                                                {descriptorSets[eDescriptorSetLayoutPerFrame]}, {perFrameDynamicOffset});
+
+            std::string lastMaterialReference;
+            for (uint32_t entityIndex : renderResource->renderQueue[ePassDeferredLighting])
+            {
+                const RenderEntity &entity = renderResource->renderEntities[entityIndex];
+
+                if (entity.materialReference != lastMaterialReference)
+                {
+                    lastMaterialReference = entity.materialReference;
+                    vulkanRHI->CommandBindDescriptorSet(commandBuffer, vk::PipelineBindPoint::eGraphics,
+                                                        renderPipelines[eRenderPipelineTypeMeshGBuffer].layout, 1,
+                                                        {renderResource->materialPool.at(entity.materialReference).descriptorSet}, {});
+                }
+
+                const RHIMesh &mesh = renderResource->meshPool[entity.meshIndex];
+
+                vulkanRHI->CommandBindVertexBuffers(commandBuffer, 0, {mesh.vertexBuffer}, {0});
+
+                if (mesh.indexCount > 0)
+                {
+                    vulkanRHI->CommandBindIndexBuffer(commandBuffer, mesh.indexBuffer, 0, vk::IndexType::eUint32);
+                    vulkanRHI->CommandDrawIndexed(commandBuffer, mesh.indexCount, 1, 0, 0, 0);
+                }
+            }
+
+            vulkanRHI->CommandNextSubpass(commandBuffer, vk::SubpassContents::eInline);
         }
 
-        std::vector<vk::DescriptorSet> materialSets(1);
-        std::vector<uint32_t> materialDynamicOffsets;
-        std::vector<vk::Buffer> vertexBuffers(1);
-        std::vector<vk::DeviceSize> vertexOffsets(1);
-        vertexOffsets[0] = 0;
-
-        int lastMaterialIndex = -1;
-        for (uint32_t entityIndex : renderResource->renderQueue[eRenderDomainDeferredLighting])
         {
-            const RenderEntity &entity = renderResource->renderEntities[entityIndex];
-
-            if (entity.materialIndex != lastMaterialIndex)
-            {
-                lastMaterialIndex = entity.materialIndex;
-                materialSets[0] = renderResource->materials[entity.materialIndex].descriptorSet;
-                vulkanRHI->CommandBindDescriptorSet(commandBuffer, vk::PipelineBindPoint::eGraphics,
-                                                    renderPipelines[eRenderPipelineTypeMeshGBuffer].layout, 1,
-                                                    materialSets, materialDynamicOffsets);
-            }
-
-            const RHIMesh &mesh = renderResource->meshes[entity.meshIndex];
-
-            vertexBuffers[0] = mesh.vertexBuffer;
-            vulkanRHI->CommandBindVertexBuffers(commandBuffer, 0, vertexBuffers, vertexOffsets);
-
-            if (mesh.indexCount > 0)
-            {
-                vulkanRHI->CommandBindIndexBuffer(commandBuffer, mesh.indexBuffer, 0, vk::IndexType::eUint32);
-                vulkanRHI->CommandDrawIndexed(commandBuffer, mesh.indexCount, 1, 0, 0, 0);
-            }
-        }
-
-        vulkanRHI->CommandNextSubpass(commandBuffer, vk::SubpassContents::eInline);
-
         // Subpass 1: deferred lighting pass
+        vulkanRHI->CommandBindPipeline(commandBuffer, vk::PipelineBindPoint::eGraphics,
+                                       renderPipelines[eRenderPipelineTypeDeferredLighting].pipeline);
+
         std::vector<vk::DescriptorSet> deferredLightingDescriptorSets{
             descriptorSets[eDescriptorSetLayoutPerFrame],
             descriptorSets[eDescriptorSetLayoutDeferredLighting]};
-
-        vulkanRHI->CommandBindPipeline(commandBuffer, vk::PipelineBindPoint::eGraphics,
-                                       renderPipelines[eRenderPipelineTypeDeferredLighting].pipeline);
 
         vulkanRHI->CommandBindDescriptorSet(commandBuffer, vk::PipelineBindPoint::eGraphics,
                                             renderPipelines[eRenderPipelineTypeDeferredLighting].layout, 0,
@@ -207,7 +129,50 @@ namespace XrayEngine
 
         vulkanRHI->CommandDraw(commandBuffer, 3, 1, 0, 0);
 
-        vulkanRHI->CommandEndRenderPass(commandBuffer);
+        vulkanRHI->CommandNextSubpass(commandBuffer, vk::SubpassContents::eInline);
+    }
+    
+    // Subpass 2: forward lighting pass
+    {
+        vulkanRHI->CommandSetViewport(commandBuffer, 0, {vulkanRHI->GetSwapchainInfo().viewport});
+        vulkanRHI->CommandSetScissor(commandBuffer, 0, {vulkanRHI->GetSwapchainInfo().scissor});
+
+        std::string lastMaterialReference;
+        const MaterialLayout *lastMaterialLayout = nullptr;
+        for (uint32_t entityIndex : renderResource->renderQueue[ePassForwardLighting])
+        {
+            const RenderEntity &entity = renderResource->renderEntities[entityIndex];
+            const RHIMaterial &material = renderResource->materialPool.at(entity.materialReference);
+
+            if (&material.materialLayout != lastMaterialLayout)
+            {
+                lastMaterialLayout = &material.materialLayout;
+                vulkanRHI->CommandBindPipeline(commandBuffer, vk::PipelineBindPoint::eGraphics,
+                                               material.materialLayout.pipeline);
+            }
+
+            if (entity.materialReference != lastMaterialReference)
+            {
+                lastMaterialReference = entity.materialReference;
+                vulkanRHI->CommandBindDescriptorSet(commandBuffer, vk::PipelineBindPoint::eGraphics,
+                                                    material.materialLayout.pipelineLayout, 0,
+                                                    {descriptorSets[eDescriptorSetLayoutPerFrame], material.descriptorSet},
+                                                    {perFrameDynamicOffset});
+            }
+
+            const RHIMesh &mesh = renderResource->meshPool[entity.meshIndex];
+
+            vulkanRHI->CommandBindVertexBuffers(commandBuffer, 0, {mesh.vertexBuffer}, {0});
+
+            if (mesh.indexCount > 0)
+            {
+                vulkanRHI->CommandBindIndexBuffer(commandBuffer, mesh.indexBuffer, 0, vk::IndexType::eUint32);
+                vulkanRHI->CommandDrawIndexed(commandBuffer, mesh.indexCount, 1, 0, 0, 0);
+            }
+        }
+    }
+
+    vulkanRHI->CommandEndRenderPass(commandBuffer);
     }
 
     void MainCameraPass::SetupAttachment()
@@ -252,7 +217,7 @@ namespace XrayEngine
         }
     }
 
-    void MainCameraPass::SetupRenderPass()
+    /*void MainCameraPass::SetupRenderPass()
     {
         // Attachment Description
         std::vector<vk::AttachmentDescription> attachmentDescriptions(eMainCameraPassAttachmentCount);
@@ -363,7 +328,140 @@ namespace XrayEngine
             .setSubpasses(subpasses)
             .setDependencies(dependencies);
 
-        renderPass = vulkanRHI->CreateRenderPass(createInfo);
+        renderPass = renderResource->renderPasses[eRenderPassTypeMainCamera] = vulkanRHI->CreateRenderPass(createInfo);
+    }*/
+
+    void MainCameraPass::SetupRenderPass()
+    {
+        // Attachment Description
+        std::vector<vk::AttachmentDescription> attachmentDescriptions(eMainCameraPassAttachmentCount);
+
+        vk::AttachmentDescription &gBufferNormalAttachmentDescription = attachmentDescriptions[eMainCameraPassAttachmentGBufferA];
+        gBufferNormalAttachmentDescription.setFormat(framebufferAttachments[eMainCameraPassAttachmentGBufferA].format)
+            .setSamples(vk::SampleCountFlagBits::e1)
+            .setInitialLayout(vk::ImageLayout::eUndefined)
+            .setFinalLayout(vk::ImageLayout::eShaderReadOnlyOptimal)
+            .setLoadOp(vk::AttachmentLoadOp::eClear)
+            .setStoreOp(vk::AttachmentStoreOp::eStore)
+            .setStencilLoadOp(vk::AttachmentLoadOp::eDontCare)
+            .setStencilStoreOp(vk::AttachmentStoreOp::eDontCare);
+
+        vk::AttachmentDescription &gBufferMetallicRoughnessSpecluarAttachmentDescription = attachmentDescriptions[eMainCameraPassAttachmentGBufferB];
+        gBufferMetallicRoughnessSpecluarAttachmentDescription.setFormat(framebufferAttachments[eMainCameraPassAttachmentGBufferB].format)
+            .setSamples(vk::SampleCountFlagBits::e1)
+            .setInitialLayout(vk::ImageLayout::eUndefined)
+            .setFinalLayout(vk::ImageLayout::eShaderReadOnlyOptimal)
+            .setLoadOp(vk::AttachmentLoadOp::eClear)
+            .setStoreOp(vk::AttachmentStoreOp::eStore)
+            .setStencilLoadOp(vk::AttachmentLoadOp::eDontCare)
+            .setStencilStoreOp(vk::AttachmentStoreOp::eDontCare);
+
+        vk::AttachmentDescription &gBufferAlbedoAttachmentDescription = attachmentDescriptions[eMainCameraPassAttachmentGBufferC];
+        gBufferAlbedoAttachmentDescription.setFormat(framebufferAttachments[eMainCameraPassAttachmentGBufferC].format)
+            .setSamples(vk::SampleCountFlagBits::e1)
+            .setInitialLayout(vk::ImageLayout::eUndefined)
+            .setFinalLayout(vk::ImageLayout::eShaderReadOnlyOptimal)
+            .setLoadOp(vk::AttachmentLoadOp::eClear)
+            .setStoreOp(vk::AttachmentStoreOp::eStore)
+            .setStencilLoadOp(vk::AttachmentLoadOp::eDontCare)
+            .setStencilStoreOp(vk::AttachmentStoreOp::eDontCare);
+
+        vk::AttachmentDescription &swapchainImageAttachmentDescription = attachmentDescriptions[eMainCameraPassAttachmentSwapchainImage];
+        swapchainImageAttachmentDescription.setFormat(vulkanRHI->GetSwapchainInfo().format)
+            .setSamples(vk::SampleCountFlagBits::e1)
+            .setInitialLayout(vk::ImageLayout::eUndefined)
+            .setFinalLayout(vk::ImageLayout::ePresentSrcKHR)
+            .setLoadOp(vk::AttachmentLoadOp::eClear)
+            .setStoreOp(vk::AttachmentStoreOp::eStore)
+            .setStencilLoadOp(vk::AttachmentLoadOp::eDontCare)
+            .setStencilStoreOp(vk::AttachmentStoreOp::eDontCare);
+
+        vk::AttachmentDescription &depthAttachmentDescription = attachmentDescriptions[eMainCameraPassAttachmentDepth];
+        depthAttachmentDescription.setFormat(vulkanRHI->GetDepthImageInfo().format)
+            .setSamples(vk::SampleCountFlagBits::e1)
+            .setInitialLayout(vk::ImageLayout::eUndefined)
+            .setFinalLayout(vk::ImageLayout::eDepthStencilAttachmentOptimal)
+            .setLoadOp(vk::AttachmentLoadOp::eClear)
+            .setStoreOp(vk::AttachmentStoreOp::eStore)
+            .setStencilLoadOp(vk::AttachmentLoadOp::eDontCare)
+            .setStencilStoreOp(vk::AttachmentStoreOp::eDontCare);
+
+        // Subpass
+        std::vector<vk::SubpassDescription> subpasses(eMainCameraSubpassCount);
+
+        std::vector<vk::AttachmentReference> basePassColorAttachmentReferences(3);
+        basePassColorAttachmentReferences[0].setAttachment(eMainCameraPassAttachmentGBufferA).setLayout(vk::ImageLayout::eColorAttachmentOptimal);
+        basePassColorAttachmentReferences[1].setAttachment(eMainCameraPassAttachmentGBufferB).setLayout(vk::ImageLayout::eColorAttachmentOptimal);
+        basePassColorAttachmentReferences[2].setAttachment(eMainCameraPassAttachmentGBufferC).setLayout(vk::ImageLayout::eColorAttachmentOptimal);
+
+        vk::AttachmentReference basePassDepthAttachmentReference;
+        basePassDepthAttachmentReference.setAttachment(eMainCameraPassAttachmentDepth)
+            .setLayout(vk::ImageLayout::eDepthStencilAttachmentOptimal);
+
+        vk::SubpassDescription &basePass = subpasses[eMainCameraSubpassBasePass];
+        basePass.setPipelineBindPoint(vk::PipelineBindPoint::eGraphics)
+            .setColorAttachments(basePassColorAttachmentReferences)
+            .setPDepthStencilAttachment(&basePassDepthAttachmentReference);
+
+        std::vector<vk::AttachmentReference> deferredLightingInputAttachmentReferences(4);
+        deferredLightingInputAttachmentReferences[0].setAttachment(eMainCameraPassAttachmentGBufferA).setLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
+        deferredLightingInputAttachmentReferences[1].setAttachment(eMainCameraPassAttachmentGBufferB).setLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
+        deferredLightingInputAttachmentReferences[2].setAttachment(eMainCameraPassAttachmentGBufferC).setLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
+        deferredLightingInputAttachmentReferences[3].setAttachment(eMainCameraPassAttachmentDepth).setLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
+
+        vk::AttachmentReference deferredLightingColorAttachmentReference;
+        deferredLightingColorAttachmentReference.setAttachment(eMainCameraPassAttachmentSwapchainImage)
+            .setLayout(vk::ImageLayout::eColorAttachmentOptimal);
+
+        vk::SubpassDescription &deferredLightingPass = subpasses[eMainCameraSubpassDeferredLighting];
+        deferredLightingPass.setPipelineBindPoint(vk::PipelineBindPoint::eGraphics)
+            .setInputAttachments(deferredLightingInputAttachmentReferences)
+            .setColorAttachments(deferredLightingColorAttachmentReference);
+
+        std::vector<vk::AttachmentReference> forwardLightingColorAttachmentReferences(1);
+        forwardLightingColorAttachmentReferences[0].setAttachment(eMainCameraPassAttachmentSwapchainImage).setLayout(vk::ImageLayout::eColorAttachmentOptimal);
+
+        vk::AttachmentReference forwardLightingDepthAttachmentReference;
+        forwardLightingDepthAttachmentReference.setAttachment(eMainCameraPassAttachmentDepth)
+            .setLayout(vk::ImageLayout::eDepthStencilAttachmentOptimal);
+
+        vk::SubpassDescription &forwardLightingPass = subpasses[eMainCameraSubpassForwardLighting];
+        forwardLightingPass.setPipelineBindPoint(vk::PipelineBindPoint::eGraphics)
+            .setColorAttachments(forwardLightingColorAttachmentReferences)
+            .setPDepthStencilAttachment(&forwardLightingDepthAttachmentReference);
+
+        // Dependencies
+        std::vector<vk::SubpassDependency> dependencies(3);
+
+        vk::SubpassDependency &deferredLightingDependOnExternalDependency = dependencies[0];
+        deferredLightingDependOnExternalDependency.setSrcSubpass(VK_SUBPASS_EXTERNAL)
+            .setDstSubpass(eMainCameraSubpassDeferredLighting)
+            .setSrcStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eLateFragmentTests)
+            .setDstStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eEarlyFragmentTests)
+            .setSrcAccessMask(vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eDepthStencilAttachmentWrite)
+            .setDstAccessMask(vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eDepthStencilAttachmentWrite);
+        vk::SubpassDependency &deferredLightingDependOnBasePassDependency = dependencies[1];
+        deferredLightingDependOnBasePassDependency.setSrcSubpass(eMainCameraSubpassBasePass)
+            .setDstSubpass(eMainCameraSubpassDeferredLighting)
+            .setSrcStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eFragmentShader)
+            .setDstStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eFragmentShader)
+            .setSrcAccessMask(vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eShaderWrite)
+            .setDstAccessMask(vk::AccessFlagBits::eColorAttachmentRead | vk::AccessFlagBits::eShaderRead);
+        vk::SubpassDependency &forwardLightingDependOnDeferredLightingDependency = dependencies[2];
+        forwardLightingDependOnDeferredLightingDependency.setSrcSubpass(eMainCameraSubpassDeferredLighting)
+            .setDstSubpass(eMainCameraSubpassForwardLighting)
+            .setSrcStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eFragmentShader)
+            .setDstStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eEarlyFragmentTests | vk::PipelineStageFlagBits::eLateFragmentTests)
+            .setSrcAccessMask(vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eInputAttachmentRead)
+            .setDstAccessMask(vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eDepthStencilAttachmentRead | vk::AccessFlagBits::eDepthStencilAttachmentWrite);
+
+        // RenderPass
+        vk::RenderPassCreateInfo createInfo;
+        createInfo.setAttachments(attachmentDescriptions)
+            .setSubpasses(subpasses)
+            .setDependencies(dependencies);
+
+        renderResource->renderPasses[eRenderPassTypeMainCamera] = vulkanRHI->CreateRenderPass(createInfo);
     }
 
     void MainCameraPass::SetupPipelines()
@@ -379,8 +477,8 @@ namespace XrayEngine
 
             // layout
             vk::PipelineLayoutCreateInfo layoutCreateInfo;
-            std::vector<vk::DescriptorSetLayout> pipelineDescriptorSetLayouts = {descriptorSetLayouts[eDescriptorSetLayoutPerFrame],
-                                                                                 descriptorSetLayouts[eDescriptorSetLayoutMeshPerMaterial]};
+            std::vector<vk::DescriptorSetLayout> pipelineDescriptorSetLayouts = {renderResource->globalDescriptorSetLayouts[eGlobalDescriptorSetLayoutPerFrame],
+                                                                                 renderResource->globalDescriptorSetLayouts[eGlobalDescriptorSetLayoutPBRMaterial]};
             layoutCreateInfo.setSetLayouts(pipelineDescriptorSetLayouts);
             renderPipelines[eRenderPipelineTypeMeshGBuffer].layout = vulkanRHI->CreatePipelineLayout(layoutCreateInfo);
 
@@ -463,7 +561,7 @@ namespace XrayEngine
                 .setPColorBlendState(&colorBlendCreateInfo)
                 .setPDepthStencilState(&depthStencilStateCreateInfo)
                 .setPDynamicState(&dynamicStateCreateInfo)
-                .setRenderPass(renderPass)
+                .setRenderPass(renderResource->renderPasses[eRenderPassTypeMainCamera])
                 .setSubpass(eMainCameraSubpassBasePass)
                 .setLayout(renderPipelines[eRenderPipelineTypeMeshGBuffer].layout);
 
@@ -480,7 +578,7 @@ namespace XrayEngine
 
             // layout
             vk::PipelineLayoutCreateInfo layoutCreateInfo;
-            std::vector<vk::DescriptorSetLayout> pipelineDescriptorSetLayouts = {descriptorSetLayouts[eDescriptorSetLayoutPerFrame],
+            std::vector<vk::DescriptorSetLayout> pipelineDescriptorSetLayouts = {renderResource->globalDescriptorSetLayouts[eGlobalDescriptorSetLayoutPerFrame],
                                                                                  descriptorSetLayouts[eDescriptorSetLayoutDeferredLighting]};
             layoutCreateInfo.setSetLayouts(pipelineDescriptorSetLayouts);
             renderPipelines[eRenderPipelineTypeDeferredLighting].layout = vulkanRHI->CreatePipelineLayout(layoutCreateInfo);
@@ -559,7 +657,7 @@ namespace XrayEngine
                 .setPColorBlendState(&colorBlendCreateInfo)
                 .setPDepthStencilState(&depthStencilStateCreateInfo)
                 .setPDynamicState(&dynamicStateCreateInfo)
-                .setRenderPass(renderPass)
+                .setRenderPass(renderResource->renderPasses[eRenderPassTypeMainCamera])
                 .setSubpass(eMainCameraSubpassDeferredLighting)
                 .setLayout(renderPipelines[eRenderPipelineTypeDeferredLighting].layout);
 
@@ -586,7 +684,7 @@ namespace XrayEngine
             createInfo.setAttachments(framebufferAttachmentsImageViews)
                 .setWidth(vulkanRHI->GetSwapchainInfo().extent.width)
                 .setHeight(vulkanRHI->GetSwapchainInfo().extent.height)
-                .setRenderPass(renderPass)
+                .setRenderPass(renderResource->renderPasses[eRenderPassTypeMainCamera])
                 .setLayers(1);
 
             swapchainFramebuffers[i] = vulkanRHI->CreateFramebuffer(createInfo);
@@ -596,41 +694,6 @@ namespace XrayEngine
     void MainCameraPass::SetupDescriptorSetLayout()
     {
         descriptorSetLayouts.resize(eDescriptorSetLayoutCount);
-
-        {
-            std::vector<vk::DescriptorSetLayoutBinding> perFrameBindings;
-            perFrameBindings.resize(1);
-
-            perFrameBindings[0].setBinding(0).setDescriptorType(vk::DescriptorType::eStorageBufferDynamic).setDescriptorCount(1).setStageFlags(vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment);
-
-            vk::DescriptorSetLayoutCreateInfo createInfo;
-            createInfo.setBindings(perFrameBindings);
-
-            descriptorSetLayouts[eDescriptorSetLayoutPerFrame] = vulkanRHI->CreateDescriptorSetLayout(createInfo);
-        }
-
-        {
-            std::vector<vk::DescriptorSetLayoutBinding> meshPerMaterialBindings;
-            meshPerMaterialBindings.resize(6);
-
-            for (uint32_t i = 0; i < 5; i++)
-            {
-                meshPerMaterialBindings[i].setBinding(i)
-                    .setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
-                    .setDescriptorCount(1)
-                    .setStageFlags(vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute);
-            }
-
-            meshPerMaterialBindings[5].setBinding(5)
-                .setDescriptorType(vk::DescriptorType::eUniformBuffer)
-                .setDescriptorCount(1)
-                .setStageFlags(vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment);
-
-            vk::DescriptorSetLayoutCreateInfo createInfo;
-            createInfo.setBindings(meshPerMaterialBindings);
-
-            descriptorSetLayouts[eDescriptorSetLayoutMeshPerMaterial] = vulkanRHI->CreateDescriptorSetLayout(createInfo);
-        }
 
         {
             std::vector<vk::DescriptorSetLayoutBinding> deferredLightingBindings;
@@ -659,7 +722,7 @@ namespace XrayEngine
             vk::DescriptorSetAllocateInfo allocateInfo;
             allocateInfo.setDescriptorPool(vulkanRHI->GetDescriptorPool())
                 .setDescriptorSetCount(1)
-                .setSetLayouts(descriptorSetLayouts[eDescriptorSetLayoutPerFrame]);
+                .setSetLayouts(renderResource->globalDescriptorSetLayouts[eGlobalDescriptorSetLayoutPerFrame]);
 
             descriptorSets[eDescriptorSetLayoutPerFrame] = vulkanRHI->AllocateDescriptorSets(allocateInfo);
 

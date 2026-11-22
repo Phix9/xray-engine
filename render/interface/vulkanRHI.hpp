@@ -55,6 +55,7 @@ namespace XrayEngine
         vk::Sampler CreateSampler(const vk::SamplerCreateInfo &createInfo);
         vk::Sampler CreateDefaultLinearSampler();
         vk::DescriptorSetLayout CreateDescriptorSetLayout(const vk::DescriptorSetLayoutCreateInfo &createInfo);
+        void RecreateSwapchain();
         vk::DescriptorSet AllocateDescriptorSets(const vk::DescriptorSetAllocateInfo &allocateInfo);
         VulkanRHISwapchainDescription GetSwapchainInfo();
         vulkanRHIDepthImageDescription GetDepthImageInfo();

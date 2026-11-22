@@ -36,7 +36,6 @@ namespace XrayEngine
         std::shared_ptr<VulkanRHI> vulkanRHI;
         std::shared_ptr<RenderResource> renderResource;
 
-        vk::RenderPass renderPass;
         vk::Framebuffer framebuffer;
         std::vector<FramebufferAttachment> framebufferAttachments;
     };

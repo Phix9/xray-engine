@@ -300,6 +300,38 @@ namespace XrayEngine
         descriptorPool = device.createDescriptorPool(createInfo);
     }
 
+    void VulkanRHI::RecreateSwapchain()
+    {
+        int width  = 0;
+        int height = 0;
+        glfwGetFramebufferSize(window, &width, &height);
+        while (width == 0 || height == 0)
+        {
+            glfwGetFramebufferSize(window, &width, &height);
+            glfwWaitEvents();
+        }
+
+        device.waitIdle();
+
+        device.destroyImageView(depthImageView);
+        device.destroyImage(depthImage);
+        device.freeMemory(depthImageMemory);
+
+        for (vk::ImageView imageView : swapchainImageViews)
+        {
+            device.destroyImageView(imageView);
+        }
+        device.destroySwapchainKHR(swapchain);
+
+        CreateSwapchain();
+        CreateSwapchainImageViews();
+        CreateFramebufferImageAndView();
+
+        viewport.width  = static_cast<float>(swapchainExtent.width);
+        viewport.height = static_cast<float>(swapchainExtent.height);
+        scissor.extent  = swapchainExtent;
+    }
+
     void VulkanRHI::AllocateCommandBuffers()
     {
         vk::CommandBufferAllocateInfo allocateInfo;

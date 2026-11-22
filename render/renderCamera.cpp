@@ -17,8 +17,8 @@ namespace XrayEngine
     {
         const glm::vec3 inputDirection = inputSystem->GetInputData().moveDirection;
 
-        const glm::vec3 forward = rotation * RenderCamera::Y;
-        const glm::vec3 right = rotation * RenderCamera::X;
+        const glm::vec3 forward = rotation * RenderCamera::Z;
+        const glm::vec3 right = glm::cross(forward, rotation * RenderCamera::Y);
 
         const glm::vec3 worldMoveDirection = forward * inputDirection.x +
                                              right * inputDirection.y +
@@ -32,7 +32,7 @@ namespace XrayEngine
         const glm::vec2 mouseMovementDelta = inputSystem->GetInputData().mouseMovementDelta;
 
         yaw -= mouseMovementDelta.x * rotateSpeed;
-        pitch -= mouseMovementDelta.y * rotateSpeed;
+        pitch += mouseMovementDelta.y * rotateSpeed;
 
         pitch = glm::clamp(pitch, -glm::radians(89.0f), glm::radians(89.0f));
 
@@ -46,8 +46,8 @@ namespace XrayEngine
 
     glm::mat4 RenderCamera::GetViewMatrix()
     {
-        const glm::vec3 u = rotation * RenderCamera::Z;
-        const glm::vec3 f = rotation * RenderCamera::Y;
+        const glm::vec3 u = rotation * RenderCamera::Y;
+        const glm::vec3 f = rotation * RenderCamera::Z;
         const glm::vec3 s = glm::cross(f, u);
 
         glm::mat4 view{1.0f};

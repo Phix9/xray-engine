@@ -33,7 +33,7 @@ namespace XrayEngine
 
         glm::vec3 position{0.0f, 0.5f, 0.0f};
         glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
-        glm::vec3 upAxis{Z};
+        glm::vec3 upAxis{Y};
 
         float zNear{0.01f};
         float zFar{1000.0f};

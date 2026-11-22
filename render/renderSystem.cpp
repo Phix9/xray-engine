@@ -1,4 +1,5 @@
 #include "render/renderSystem.hpp"
+#include "testMesh.hpp"
 
 namespace XrayEngine
 {
@@ -46,15 +47,30 @@ namespace XrayEngine
         renderResourceInitInfo.vulkanRHI = vulkanRHI;
         renderResource = std::make_shared<RenderResource>();
         renderResource->Initialize(renderResourceInitInfo);
-
+        
         renderResource->CreateStorageBuffer();
-        renderResource->CreateModel("asset/models/blue_archivekasumizawa_miyu.glb");
 
         MainCameraPassInitInfo mainCameraPassInitInfo;
         mainCameraPassInitInfo.vulkanRHI = vulkanRHI;
         mainCameraPassInitInfo.renderResource = renderResource;
         mainCameraPass = std::make_shared<MainCameraPass>();
         mainCameraPass->Initialize(&mainCameraPassInitInfo);
+
+        renderResource->CreateModel("asset/models/blue_archivekasumizawa_miyu/scene.gltf");
+
+        renderResource->CreateMaterial("asset/models/blue_archivekasumizawa_miyu/materials/LBS_Outline_Material.json");
+        renderResource->CreateMaterial("asset/models/blue_archivekasumizawa_miyu/materials/Miyu_Head.json");
+        renderResource->CreateMaterial("asset/models/blue_archivekasumizawa_miyu/materials/Miyu_Body.json");
+        renderResource->CreateMaterial("asset/models/blue_archivekasumizawa_miyu/materials/Miyu_Cloth.json");
+        renderResource->CreateMaterial("asset/models/blue_archivekasumizawa_miyu/materials/Miyu_Hair.json");
+        renderResource->CreateMaterial("asset/models/blue_archivekasumizawa_miyu/materials/Miyu_Hair_LBS_Outline.json");
+        renderResource->CreateMaterial("asset/models/blue_archivekasumizawa_miyu/materials/Miyu_Misc.json");
+        renderResource->CreateMaterial("asset/models/blue_archivekasumizawa_miyu/materials/Miyu_Weapon.json");
+        renderResource->CreateMaterial("asset/models/blue_archivekasumizawa_miyu/materials/Ground.json");
+
+        GenerateRenderEntities(renderResource->renderEntities);
+
+        renderResource->CreateRenderQueue();
     }
     
     void RenderSystem::Quit()

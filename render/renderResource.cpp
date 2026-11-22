@@ -1,6 +1,3 @@
-#define STB_IMAGE_IMPLEMENTATION
-#define TINYOBJLOADER_IMPLEMENTATION
-
 #include "render/renderResource.hpp"
 
 namespace XrayEngine
@@ -8,6 +5,7 @@ namespace XrayEngine
     void RenderResource::Initialize(RenderResourceInitInfo initInfo)
     {
         vulkanRHI = initInfo.vulkanRHI;
+        SetupGlobalDescriptorSetLayout();
         sampler = vulkanRHI->CreateDefaultLinearSampler();
 
         TextureData defaultTextureData;
@@ -19,7 +17,7 @@ namespace XrayEngine
         defaultTextureData.pixels = std::malloc(4);
         std::memcpy(defaultTextureData.pixels, whitePixel, 4);
 
-        defalutTexture.push_back(CreateTexture(defaultTextureData));
+        defalutTexture.push_back(CreateRHITexture(defaultTextureData));
         std::free(defaultTextureData.pixels);
     }
 
@@ -36,21 +34,7 @@ namespace XrayEngine
             vulkanRHI->FreeMemory(storage.ringBufferMemory);
         }
 
-        for (RHIMaterial &material : materials)
-        {
-            if (material.materialUniformBuffer)
-            {
-                vulkanRHI->DestroyBuffer(material.materialUniformBuffer);
-                vulkanRHI->FreeMemory(material.materialUniformBufferMemory);
-            }
-
-            if (material.descriptorSetLayout)
-            {
-                vulkanRHI->DestroyDescriptorSetLayout(material.descriptorSetLayout);
-            }
-        }
-
-        for (RHIMesh &mesh : meshes)
+        for (RHIMesh &mesh : meshPool)
         {
             if (mesh.vertexBuffer)
             {
@@ -65,7 +49,7 @@ namespace XrayEngine
             }
         }
 
-        for (RHITexture &texture : texturePool)
+        for (auto &[path, texture] : texturePool)
         {
             if (texture.imageView)
             {
@@ -79,15 +63,6 @@ namespace XrayEngine
             }
         }
 
-        for (TextureData &textureData : textureDatas)
-        {
-            if (textureData.pixels)
-            {
-                std::free(textureData.pixels);
-                textureData.pixels = nullptr;
-            }
-        }
-
         if (sampler)
         {
             vulkanRHI->DestroySampler(sampler);
@@ -96,27 +71,205 @@ namespace XrayEngine
 
     void RenderResource::CreateModel(std::string filePath)
     {
-        AssetLoader::LoadModel(filePath, renderObjects, renderEntities, meshDatas, materialDatas, textureDatas);
+        std::vector<MeshData> meshDatas;
+
+        AssetLoader::LoadModel(filePath, meshDatas);
 
         for (MeshData &meshData : meshDatas)
         {
-            meshes.push_back(CreateMesh(meshData));
+            meshPool.push_back(CreateRHIMesh(meshData));
         }
-        
-        for (TextureData &textureData : textureDatas)
-        {
-            texturePool.push_back(CreateTexture(textureData));
-        }
-
-        for (MaterialData &materialData : materialDatas)
-        {
-            materials.push_back(CreateMaterial(materialData));
-        }
-
-        CreateRenderQueue();
     }
 
-    RHIMesh RenderResource::CreateMesh(const MeshData &meshData)
+    void RenderResource::CreateMaterial(std::string filePath)
+    {
+        std::unordered_map<std::string, TextureData> textureDatas;
+        MaterialData materialData;
+
+        AssetLoader::LoadMaterial(filePath, materialData, textureDatas, shaderModules);
+
+        for (auto &[path, textureData] : textureDatas)
+        {
+            if (texturePool.find(path) != texturePool.end())
+            {
+                continue;
+            }
+
+            texturePool[path] = CreateRHITexture(textureData);
+        }
+
+        materialPool.emplace(materialData.name, CreateRHIMaterial(materialData));
+    }
+
+    void RenderResource::CreateStorageBuffer()
+    {
+        vk::PhysicalDeviceProperties properties = vulkanRHI->GetPhysicalDeviceProperties();
+        storage.minUniformBufferOffsetAlignment = static_cast<uint32_t>(properties.limits.minUniformBufferOffsetAlignment);
+        storage.minStorageBufferOffsetAlignment = static_cast<uint32_t>(properties.limits.minStorageBufferOffsetAlignment);
+        storage.maxStorageBufferRange = properties.limits.maxStorageBufferRange;
+
+        const uint32_t bufferSize = 1024 * 1024 * 128;
+
+        vk::BufferCreateInfo createInfo;
+        createInfo.setSize(bufferSize)
+            .setUsage(vk::BufferUsageFlagBits::eStorageBuffer)
+            .setSharingMode(vk::SharingMode::eExclusive);
+        storage.ringBuffer = vulkanRHI->CreateBuffer(createInfo, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent, storage.ringBufferMemory);
+
+        uint32_t framesInFlight = vulkanRHI->GetFramesInFlightCount();
+        storage.ringBufferBegins.resize(framesInFlight);
+        storage.ringBufferEnds.resize(framesInFlight);
+        storage.ringBufferSizes.resize(framesInFlight);
+
+        for (uint32_t i = 0; i < framesInFlight; i++)
+        {
+            storage.ringBufferBegins[i] = (bufferSize * i) / framesInFlight;
+            storage.ringBufferSizes[i] = (bufferSize * (i + 1)) / framesInFlight - (bufferSize * i) / framesInFlight;
+        }
+
+        storage.mappedMemory = vulkanRHI->MapMemory(storage.ringBufferMemory, 0, bufferSize);
+    }
+
+    void RenderResource::CreateRenderQueue()
+    {
+        for (std::vector<uint32_t> &queue : renderQueue)
+        {
+            queue.clear();
+        }
+
+        for (size_t i = 0; i < renderEntities.size(); i++)
+        {
+            const RenderEntity &renderEntity = renderEntities[i];
+
+            if (renderEntity.meshIndex < 0)
+            {
+                continue;
+            }
+
+            renderQueue[materialPool.at(renderEntity.materialReference).materialLayout.pass].push_back(static_cast<uint32_t>(i));
+        }
+
+        for (std::vector<uint32_t> &queue : renderQueue)
+        {
+            std::stable_sort(queue.begin(), queue.end(),
+                             [this](uint32_t left, uint32_t right)
+                             {
+                                 const MaterialLayout *leftLayout = &materialPool.at(renderEntities[left].materialReference).materialLayout;
+                                 const MaterialLayout *rightLayout = &materialPool.at(renderEntities[right].materialReference).materialLayout;
+                                 return std::less<const MaterialLayout *>()(leftLayout, rightLayout);
+                             });
+        }
+    }
+
+    void RenderResource::ResetRingBufferOffset()
+    {
+        storage.ringBufferEnds[vulkanRHI->GetCurrentFrameIndex()] = storage.ringBufferBegins[vulkanRHI->GetCurrentFrameIndex()];
+    }
+
+    void RenderResource::UpdatePerFramebuffer(std::shared_ptr<RenderScene> renderScene, std::shared_ptr<RenderCamera> camera)
+    {
+        glm::mat4 viewMatrix = camera->GetViewMatrix();
+        glm::mat4 projectMatrix = camera->GetProjectMatrix();
+        glm::vec3 cameraPosition = camera->GetPosition();
+        glm::vec3 ambientLight = renderScene->ambientLight.irradiance;
+        uint32_t pointLightCount = static_cast<uint32_t>(renderScene->pointLightList.lights.size());
+
+        for (uint32_t i = 0; i < pointLightCount; i++)
+        {
+            glm::vec3 pointLightPositon = renderScene->pointLightList.lights[i].position;
+            glm::vec3 pointLightIntensity = renderScene->pointLightList.lights[i].intensity;
+            float pointLightRadius = renderScene->pointLightList.lights[i].calculateRadius();
+
+            meshPerFrameStorageBufferObject.pointLights[i].position = pointLightPositon;
+            meshPerFrameStorageBufferObject.pointLights[i].radius = pointLightRadius;
+            meshPerFrameStorageBufferObject.pointLights[i].intensity = pointLightIntensity;
+        }
+
+        glm::mat4 projectViewMatrix = projectMatrix * viewMatrix;
+
+        meshPerFrameStorageBufferObject.projectViewMatrix = projectViewMatrix;
+        meshPerFrameStorageBufferObject.inverseProjectViewMatrix = glm::inverse(projectViewMatrix);
+        meshPerFrameStorageBufferObject.cameraPosition = cameraPosition;
+        meshPerFrameStorageBufferObject.ambientLight = ambientLight;
+        meshPerFrameStorageBufferObject.pointLightCount = pointLightCount;
+        meshPerFrameStorageBufferObject.directionalLight.direcion = renderScene->directionLight.direction;
+        meshPerFrameStorageBufferObject.directionalLight.color = renderScene->directionLight.color;
+    }
+
+    void RenderResource::TransitionImageLayout(vk::Image image, vk::ImageLayout oldLayout, vk::ImageLayout newLayout)
+    {
+        vk::CommandBuffer commandBuffer = vulkanRHI->BeginOneTimeCommandBuffer();
+
+        vk::ImageSubresourceRange range;
+        range.setAspectMask(vk::ImageAspectFlagBits::eColor)
+            .setBaseArrayLayer(0)
+            .setBaseMipLevel(0)
+            .setLayerCount(1)
+            .setLevelCount(1);
+        vk::ImageMemoryBarrier barrier;
+        barrier.setImage(image)
+            .setOldLayout(oldLayout)
+            .setNewLayout(newLayout)
+            .setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+            .setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+            .setSubresourceRange(range);
+
+        vk::PipelineStageFlags srcStage;
+        vk::PipelineStageFlags dstStage;
+
+        if (oldLayout == vk::ImageLayout::eUndefined && newLayout == vk::ImageLayout::eTransferDstOptimal)
+        {
+            barrier.setSrcAccessMask(vk::AccessFlagBits::eNone)
+                .setDstAccessMask(vk::AccessFlagBits::eTransferWrite);
+
+            srcStage = vk::PipelineStageFlagBits::eTopOfPipe;
+            dstStage = vk::PipelineStageFlagBits::eTransfer;
+        }
+        else if (oldLayout == vk::ImageLayout::eTransferDstOptimal &&
+                 newLayout == vk::ImageLayout::eShaderReadOnlyOptimal)
+        {
+            barrier.setSrcAccessMask(vk::AccessFlagBits::eTransferWrite)
+                .setDstAccessMask(vk::AccessFlagBits::eShaderRead);
+
+            srcStage = vk::PipelineStageFlagBits::eTransfer;
+            dstStage = vk::PipelineStageFlagBits::eFragmentShader;
+        }
+        // for getGuidAndDepthOfMouseClickOnRenderSceneForUI() get depthimage
+        else if (oldLayout == vk::ImageLayout::eDepthStencilAttachmentOptimal &&
+                 newLayout == vk::ImageLayout::eTransferSrcOptimal)
+        {
+            barrier.setSrcAccessMask(vk::AccessFlagBits::eDepthStencilAttachmentWrite)
+                .setDstAccessMask(vk::AccessFlagBits::eTransferRead);
+
+            srcStage = vk::PipelineStageFlagBits::eEarlyFragmentTests;
+            dstStage = vk::PipelineStageFlagBits::eTransfer;
+        }
+        else if (oldLayout == vk::ImageLayout::eTransferSrcOptimal &&
+                 newLayout == vk::ImageLayout::eDepthStencilAttachmentOptimal)
+        {
+            barrier.setSrcAccessMask(vk::AccessFlagBits::eTransferRead)
+                .setDstAccessMask(vk::AccessFlagBits::eDepthStencilAttachmentWrite);
+
+            srcStage = vk::PipelineStageFlagBits::eTransfer;
+            dstStage = vk::PipelineStageFlagBits::eEarlyFragmentTests;
+        }
+        // for generating mipmapped image
+        else if (oldLayout == vk::ImageLayout::eTransferDstOptimal &&
+                 newLayout == vk::ImageLayout::eTransferSrcOptimal)
+        {
+            barrier.setSrcAccessMask(vk::AccessFlagBits::eTransferWrite)
+                .setDstAccessMask(vk::AccessFlagBits::eTransferRead);
+
+            srcStage = vk::PipelineStageFlagBits::eTransfer;
+            dstStage = vk::PipelineStageFlagBits::eTransfer;
+        }
+
+        vulkanRHI->CommandPipelineBarrier(commandBuffer, srcStage, dstStage, {}, {}, {}, {barrier});
+
+        vulkanRHI->EndOneTimeCommandBuffer(commandBuffer);
+    }
+
+    RHIMesh RenderResource::CreateRHIMesh(const MeshData &meshData)
     {
         RHIMesh mesh;
 
@@ -175,7 +328,7 @@ namespace XrayEngine
         return mesh;
     }
 
-    RHITexture RenderResource::CreateTexture(const TextureData &textureData)
+    RHITexture RenderResource::CreateRHITexture(const TextureData &textureData)
     {
         RHITexture texture;
 
@@ -183,7 +336,7 @@ namespace XrayEngine
 
         vk::Buffer stagingBuffer;
         vk::DeviceMemory stagingBufferMemory;
-        
+
         vk::BufferCreateInfo stagingBufferCreateInfo;
         stagingBufferCreateInfo.setSize(textureSize)
             .setUsage(vk::BufferUsageFlagBits::eTransferSrc)
@@ -206,7 +359,7 @@ namespace XrayEngine
             .setSamples(vk::SampleCountFlagBits::e1);
 
         texture.image = vulkanRHI->CreateImage(createInfo, vk::MemoryPropertyFlagBits::eDeviceLocal, texture.memory);
-        
+
         vk::ImageSubresourceRange range;
         range.setAspectMask(vk::ImageAspectFlagBits::eColor)
             .setBaseArrayLayer(0)
@@ -218,7 +371,7 @@ namespace XrayEngine
             .setViewType(vk::ImageViewType::e2D)
             .setFormat(createInfo.format)
             .setSubresourceRange(range);
-        
+
         texture.imageView = vulkanRHI->CreateImageView(imageViewCreateInfo);
 
         TransitionImageLayout(texture.image, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal);
@@ -238,44 +391,59 @@ namespace XrayEngine
             .setImageExtent({textureData.width, textureData.height, 1})
             .setImageSubresource(layers);
 
-        vulkanRHI->CommandCopyBufferToImage(commandBuffer, stagingBuffer, texture.image, vk::ImageLayout::eTransferDstOptimal ,region);
+        vulkanRHI->CommandCopyBufferToImage(commandBuffer, stagingBuffer, texture.image, vk::ImageLayout::eTransferDstOptimal, region);
 
         vulkanRHI->EndOneTimeCommandBuffer(commandBuffer);
-        
+
         TransitionImageLayout(texture.image, vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eShaderReadOnlyOptimal);
-    
+
         vulkanRHI->DestroyBuffer(stagingBuffer);
         vulkanRHI->FreeMemory(stagingBufferMemory);
 
         return texture;
     }
 
-    RHIMaterial RenderResource::CreateMaterial(const MaterialData &materialData)
+    RHIMaterial RenderResource::CreateRHIMaterial(const MaterialData &materialData)
     {
-        RHIMaterial material;
-
+        if (materialLayouts.find(materialData.name) == materialLayouts.end())
         {
-            for (const Parameter<TextureInfoData> &texture : materialData.textures)
+            materialLayouts[materialData.name] = CreateMaterialLayout(materialData);
+        }
+
+        RHIMaterial material(materialLayouts[materialData.name]);
+
+        for (const std::vector<Parameter<TextureInfoData>> &textureSlot : materialData.textures)
+        {
+            for (const Parameter<TextureInfoData> &texture : textureSlot)
             {
-                material.textureReferences.push_back(texture.value.textureIndex >= 0 ? texture.value.textureIndex : -1);
+                material.textureReferences.push_back(texture.value.path);
             }
+        }
 
-            MeshPerMaterialUniformBufferObject meshPerMaterialUniformBufferObject;
+        MaterialUniformBufferObject materialUniformBufferObject;
 
-            for (const Parameter<MaterialData::Vector> &vector : materialData.vectors)
+        for (const std::vector<Parameter<MaterialData::Vector>> &vectorSlot : materialData.vectors)
+        {
+            for (const Parameter<MaterialData::Vector> &vector : vectorSlot)
             {
-                meshPerMaterialUniformBufferObject.uniforms.push_back(vector.value.x);
-                meshPerMaterialUniformBufferObject.uniforms.push_back(vector.value.y);
-                meshPerMaterialUniformBufferObject.uniforms.push_back(vector.value.z);
-                meshPerMaterialUniformBufferObject.uniforms.push_back(vector.value.w);
+                materialUniformBufferObject.uniforms.push_back(vector.value.x);
+                materialUniformBufferObject.uniforms.push_back(vector.value.y);
+                materialUniformBufferObject.uniforms.push_back(vector.value.z);
+                materialUniformBufferObject.uniforms.push_back(vector.value.w);
             }
+        }
 
-            for (const Parameter<MaterialData::Scalar> &scalar : materialData.scalars)
+        for (const std::vector<Parameter<MaterialData::Scalar>> &scalarSlot : materialData.scalars)
+        {
+            for (const Parameter<MaterialData::Scalar> &scalar : scalarSlot)
             {
-                meshPerMaterialUniformBufferObject.uniforms.push_back(scalar.value);
+                materialUniformBufferObject.uniforms.push_back(scalar.value);
             }
+        }
 
-            const vk::DeviceSize uboSize = meshPerMaterialUniformBufferObject.uniforms.size() * sizeof(float);
+        if (!materialUniformBufferObject.uniforms.empty())
+        {
+            const vk::DeviceSize uboSize = materialUniformBufferObject.uniforms.size() * sizeof(float);
 
             vk::BufferCreateInfo createInfo;
             createInfo.setSize(uboSize)
@@ -284,244 +452,268 @@ namespace XrayEngine
             material.materialUniformBuffer = vulkanRHI->CreateBuffer(createInfo, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent, material.materialUniformBufferMemory);
 
             void *ptr = vulkanRHI->MapMemory(material.materialUniformBufferMemory, 0, uboSize);
-            memcpy(ptr, meshPerMaterialUniformBufferObject.uniforms.data(), uboSize);
+            memcpy(ptr, materialUniformBufferObject.uniforms.data(), uboSize);
             vulkanRHI->UnmapMemory(material.materialUniformBufferMemory);
         }
 
+        vk::DescriptorSetAllocateInfo allocateInfo;
+        allocateInfo.setDescriptorPool(vulkanRHI->GetDescriptorPool())
+            .setDescriptorSetCount(1)
+            .setSetLayouts(material.materialLayout.descriptorSetLayout);
+
+        material.descriptorSet = vulkanRHI->AllocateDescriptorSets(allocateInfo);
+
+        const uint32_t textureCount = static_cast<uint32_t>(material.textureReferences.size());
+
+        const bool isDeferred = materialData.pass == Pass::ePassDeferredLighting;
+        const uint32_t samplerCount = isDeferred ? 5 : textureCount;
+
+        std::vector<vk::DescriptorImageInfo> imageInfos;
+        imageInfos.reserve(samplerCount);
+        for (uint32_t i = 0; i < samplerCount; i++)
         {
-            const uint32_t textureCount = static_cast<uint32_t>(material.textureReferences.size());
-
-            std::vector<vk::DescriptorSetLayoutBinding> meshPerMaterialBindings;
-            meshPerMaterialBindings.reserve(static_cast<size_t>(textureCount) + 1);
-
-            for (uint32_t i = 0; i < textureCount; i++)
+            vk::ImageView imageView = defalutTexture[0].imageView;
+            if (i < textureCount && !material.textureReferences[i].empty())
             {
-                meshPerMaterialBindings.push_back(vk::DescriptorSetLayoutBinding().setBinding(i).setDescriptorType(vk::DescriptorType::eCombinedImageSampler).setDescriptorCount(1).setStageFlags(vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute));
+                const auto it = texturePool.find(material.textureReferences[i]);
+                if (it != texturePool.end())
+                {
+                    imageView = it->second.imageView;
+                }
             }
 
-            meshPerMaterialBindings.push_back(vk::DescriptorSetLayoutBinding().setBinding(textureCount).setDescriptorType(vk::DescriptorType::eUniformBuffer).setDescriptorCount(1).setStageFlags(vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment));
-
-            vk::DescriptorSetLayoutCreateInfo createInfo;
-            createInfo.setBindings(meshPerMaterialBindings);
-
-            material.descriptorSetLayout = vulkanRHI->CreateDescriptorSetLayout(createInfo);
+            imageInfos.push_back(vk::DescriptorImageInfo().setSampler(sampler)
+                .setImageView(imageView)
+                .setImageLayout(vk::ImageLayout::eShaderReadOnlyOptimal));
         }
 
+        std::vector<vk::WriteDescriptorSet> writes;
+        writes.reserve(static_cast<size_t>(samplerCount) + 1);
+
+        for (uint32_t i = 0; i < samplerCount; i++)
         {
-            vk::DescriptorSetAllocateInfo allocateInfo;
-            allocateInfo.setDescriptorPool(vulkanRHI->GetDescriptorPool())
-                .setDescriptorSetCount(1)
-                .setSetLayouts(material.descriptorSetLayout);
+            writes.push_back(vk::WriteDescriptorSet().setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
+                .setImageInfo(imageInfos[i])
+                .setDstSet(material.descriptorSet)
+                .setDstBinding(i)
+                .setDescriptorCount(1));
+        }
 
-            material.descriptorSet = vulkanRHI->AllocateDescriptorSets(allocateInfo);
-
-            const uint32_t textureCount = static_cast<uint32_t>(material.textureReferences.size());
-
-            std::vector<vk::DescriptorImageInfo> imageInfos;
-            imageInfos.reserve(textureCount);
-            for (uint32_t i = 0; i < textureCount; i++)
-            {
-                const vk::ImageView imageView = material.textureReferences[i] >= 0
-                                                    ? texturePool[material.textureReferences[i]].imageView
-                                                    : defalutTexture[0].imageView;
-
-                imageInfos.push_back(vk::DescriptorImageInfo().setSampler(sampler)
-                                         .setImageView(imageView)
-                                         .setImageLayout(vk::ImageLayout::eShaderReadOnlyOptimal));
-            }
-
-            std::vector<vk::WriteDescriptorSet> writes;
-            writes.reserve(static_cast<size_t>(textureCount) + 1);
-
-            for (uint32_t i = 0; i < textureCount; i++)
-            {
-                writes.push_back(vk::WriteDescriptorSet().setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
-                                     .setImageInfo(imageInfos[i])
-                                     .setDstSet(material.descriptorSet)
-                                     .setDstBinding(i)
-                                     .setDescriptorCount(1));
-            }
-
+        if (!materialUniformBufferObject.uniforms.empty())
+        {
             vk::DescriptorBufferInfo bufferInfo;
             bufferInfo.setOffset(0)
                 .setRange(vk::WholeSize)
                 .setBuffer(material.materialUniformBuffer);
 
             writes.push_back(vk::WriteDescriptorSet().setDescriptorType(vk::DescriptorType::eUniformBuffer)
-                                 .setBufferInfo(bufferInfo)
-                                 .setDstSet(material.descriptorSet)
-                                 .setDstBinding(textureCount)
-                                 .setDescriptorCount(1));
-
-            vulkanRHI->UpdateDescriptorSets(writes, {});
+                .setBufferInfo(bufferInfo)
+                .setDstSet(material.descriptorSet)
+                .setDstBinding(samplerCount)
+                .setDescriptorCount(1));
         }
+
+        vulkanRHI->UpdateDescriptorSets(writes, {});
 
         return material;
     }
 
-    void RenderResource::CreateStorageBuffer()
+    MaterialLayout RenderResource::CreateMaterialLayout(const MaterialData &materialData)
     {
-        vk::PhysicalDeviceProperties properties = vulkanRHI->GetPhysicalDeviceProperties();
-        storage.minUniformBufferOffsetAlignment = static_cast<uint32_t>(properties.limits.minUniformBufferOffsetAlignment);
-        storage.minStorageBufferOffsetAlignment = static_cast<uint32_t>(properties.limits.minStorageBufferOffsetAlignment);
-        storage.maxStorageBufferRange = properties.limits.maxStorageBufferRange;
+        MaterialLayout materialLayout;
 
-        const uint32_t bufferSize = 1024 * 1024 * 128;
+        materialLayout.pass = materialData.pass;
 
-        vk::BufferCreateInfo createInfo;
-        createInfo.setSize(bufferSize)
-            .setUsage(vk::BufferUsageFlagBits::eStorageBuffer)
-            .setSharingMode(vk::SharingMode::eExclusive);
-        storage.ringBuffer = vulkanRHI->CreateBuffer(createInfo, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent, storage.ringBufferMemory);
-
-        uint32_t framesInFlight = vulkanRHI->GetFramesInFlightCount();
-        storage.ringBufferBegins.resize(framesInFlight);
-        storage.ringBufferEnds.resize(framesInFlight);
-        storage.ringBufferSizes.resize(framesInFlight);
-
-        for(uint32_t i = 0; i < framesInFlight; i++)
+        if (materialData.pass == ePassDeferredLighting)
         {
-            storage.ringBufferBegins[i] = (bufferSize * i) / framesInFlight;
-            storage.ringBufferSizes[i] = (bufferSize * (i + 1)) / framesInFlight - (bufferSize * i) / framesInFlight;
+            materialLayout.descriptorSetLayout = globalDescriptorSetLayouts[eGlobalDescriptorSetLayoutPBRMaterial];
+            return materialLayout;
         }
 
-        storage.mappedMemory = vulkanRHI->MapMemory(storage.ringBufferMemory, 0, bufferSize);
+        const ShaderModule::Bytes &vertSpirv = shaderModules.at(materialData.vertexShaderPath).bytes;
+        const ShaderModule::Bytes &fragSpirv = shaderModules.at(materialData.fragmentShaderPath).bytes;
+
+        const auto toByteCode = [](const ShaderModule::Bytes &spirv)
+        {
+            std::vector<unsigned char> byteCode(spirv.size() * sizeof(uint32_t));
+            memcpy(byteCode.data(), spirv.data(), byteCode.size());
+            return byteCode;
+        };
+
+        vk::ShaderModule vertShader = vulkanRHI->CreateShaderModule(toByteCode(vertSpirv));
+        vk::ShaderModule fragShader = vulkanRHI->CreateShaderModule(toByteCode(fragSpirv));
+
+        uint32_t textureCount = 0;
+        for (const std::vector<Parameter<TextureInfoData>> &slot : materialData.textures)
+        {
+            textureCount += static_cast<uint32_t>(slot.size());
+        }
+
+        std::vector<vk::DescriptorSetLayoutBinding> meshPerMaterialBindings;
+        meshPerMaterialBindings.reserve(static_cast<size_t>(textureCount) + 1);
+        for (uint32_t i = 0; i < textureCount; i++)
+        {
+            meshPerMaterialBindings.push_back(vk::DescriptorSetLayoutBinding()
+                                                  .setBinding(i)
+                                                  .setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
+                                                  .setDescriptorCount(1)
+                                                  .setStageFlags(vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment));
+        }
+        meshPerMaterialBindings.push_back(vk::DescriptorSetLayoutBinding()
+                                              .setBinding(textureCount)
+                                              .setDescriptorType(vk::DescriptorType::eUniformBuffer)
+                                              .setDescriptorCount(1)
+                                              .setStageFlags(vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment));
+
+        vk::DescriptorSetLayoutCreateInfo descriptorSetLayoutCreateInfo;
+        descriptorSetLayoutCreateInfo.setBindings(meshPerMaterialBindings);
+        materialLayout.descriptorSetLayout = vulkanRHI->CreateDescriptorSetLayout(descriptorSetLayoutCreateInfo);
+
+        std::vector<vk::DescriptorSetLayout> pipelineDescriptorSetLayouts = {globalDescriptorSetLayouts[eGlobalDescriptorSetLayoutPerFrame],
+                                                                             materialLayout.descriptorSetLayout};
+        vk::PipelineLayoutCreateInfo pipelineLayoutCreateInfo;
+        pipelineLayoutCreateInfo.setSetLayouts(pipelineDescriptorSetLayouts);
+        materialLayout.pipelineLayout = vulkanRHI->CreatePipelineLayout(pipelineLayoutCreateInfo);
+
+        vk::PipelineShaderStageCreateInfo vertShaderStage;
+        vertShaderStage.setStage(vk::ShaderStageFlagBits::eVertex)
+            .setModule(vertShader)
+            .setPName("main");
+        vk::PipelineShaderStageCreateInfo fragShaderStage;
+        fragShaderStage.setStage(vk::ShaderStageFlagBits::eFragment)
+            .setModule(fragShader)
+            .setPName("main");
+        std::vector<vk::PipelineShaderStageCreateInfo> shaderStages{vertShaderStage, fragShaderStage};
+
+        vk::PipelineVertexInputStateCreateInfo vertexInputState;
+        std::vector<vk::VertexInputAttributeDescription> attributeDescriptions = MeshVertex::GetAttributeDescriptions();
+        std::vector<vk::VertexInputBindingDescription> bindingDescriptions = MeshVertex::GetBindingDescriptions();
+        vertexInputState.setVertexAttributeDescriptions(attributeDescriptions)
+            .setVertexBindingDescriptions(bindingDescriptions);
+
+        vk::PrimitiveTopology topology = vk::PrimitiveTopology::eTriangleList;
+        switch (materialData.topology)
+        {
+        case Topology::ePointList:
+            topology = vk::PrimitiveTopology::ePointList;
+            break;
+        case Topology::eLineList:
+            topology = vk::PrimitiveTopology::eLineList;
+            break;
+        case Topology::eLineStrip:
+            topology = vk::PrimitiveTopology::eLineStrip;
+            break;
+        case Topology::eTriangleList:
+            topology = vk::PrimitiveTopology::eTriangleList;
+            break;
+        case Topology::eTriangleStrip:
+            topology = vk::PrimitiveTopology::eTriangleStrip;
+            break;
+        case Topology::ePatchList:
+            topology = vk::PrimitiveTopology::ePatchList;
+            break;
+        default:
+            break;
+        }
+        vk::PipelineInputAssemblyStateCreateInfo inputAssemblyState;
+        inputAssemblyState.setPrimitiveRestartEnable(false)
+            .setTopology(topology);
+
+        vk::PipelineViewportStateCreateInfo viewportState;
+        vk::Viewport viewport = vulkanRHI->GetSwapchainInfo().viewport;
+        vk::Rect2D scissor = vulkanRHI->GetSwapchainInfo().scissor;
+        viewportState.setViewports(viewport)
+            .setScissors(scissor);
+
+        vk::PipelineRasterizationStateCreateInfo rasterizationState;
+        rasterizationState.setRasterizerDiscardEnable(false)
+            .setCullMode(static_cast<vk::CullModeFlagBits>(static_cast<uint32_t>(materialData.cullMode)))
+            .setFrontFace(vk::FrontFace::eCounterClockwise)
+            .setPolygonMode(static_cast<vk::PolygonMode>(static_cast<uint32_t>(materialData.polygonMode)))
+            .setLineWidth(1.0f);
+
+        vk::PipelineMultisampleStateCreateInfo multisampleState;
+        multisampleState.setSampleShadingEnable(false)
+            .setRasterizationSamples(vk::SampleCountFlagBits::e1);
+
+        std::vector<vk::PipelineColorBlendAttachmentState> colorBlendAttachmentStates(1);
+        colorBlendAttachmentStates[0].setBlendEnable(false).setColorWriteMask(vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+                                                                              vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA);
+
+        vk::PipelineColorBlendStateCreateInfo colorBlendState;
+        colorBlendState.setLogicOpEnable(false)
+            .setAttachments(colorBlendAttachmentStates);
+
+        vk::PipelineDepthStencilStateCreateInfo depthStencilState;
+        depthStencilState.setDepthTestEnable(true)
+            .setDepthWriteEnable(materialData.depthWrite)
+            .setDepthCompareOp(vk::CompareOp::eLess)
+            .setDepthBoundsTestEnable(false)
+            .setStencilTestEnable(false);
+
+        std::vector<vk::DynamicState> dynamicStates{vk::DynamicState::eViewport, vk::DynamicState::eScissor};
+        vk::PipelineDynamicStateCreateInfo dynamicState;
+        dynamicState.setDynamicStates(dynamicStates);
+
+        const uint32_t subpassIndex = materialData.pass == Pass::ePassForwardLighting ? 2 : 0;
+
+        vk::GraphicsPipelineCreateInfo createInfo;
+        createInfo.setPVertexInputState(&vertexInputState)
+            .setPInputAssemblyState(&inputAssemblyState)
+            .setStages(shaderStages)
+            .setPViewportState(&viewportState)
+            .setPRasterizationState(&rasterizationState)
+            .setPMultisampleState(&multisampleState)
+            .setPColorBlendState(&colorBlendState)
+            .setPDepthStencilState(&depthStencilState)
+            .setPDynamicState(&dynamicState)
+            .setRenderPass(renderPasses[eRenderPassTypeMainCamera])
+            .setSubpass(subpassIndex)
+            .setLayout(materialLayout.pipelineLayout);
+
+        materialLayout.pipeline = vulkanRHI->CreateGraphicsPipeline(createInfo);
+
+        vulkanRHI->DestroyShaderModule(vertShader);
+        vulkanRHI->DestroyShaderModule(fragShader);
+
+        return materialLayout;
     }
 
-    void RenderResource::CreateRenderQueue()
+    void RenderResource::SetupGlobalDescriptorSetLayout()
     {
-        for (std::vector<uint32_t> &queue : renderQueue)
         {
-            queue.clear();
+            std::vector<vk::DescriptorSetLayoutBinding> perFrameBindings;
+            perFrameBindings.resize(1);
+
+            perFrameBindings[0].setBinding(0).setDescriptorType(vk::DescriptorType::eStorageBufferDynamic).setDescriptorCount(1).setStageFlags(vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment);
+
+            vk::DescriptorSetLayoutCreateInfo createInfo;
+            createInfo.setBindings(perFrameBindings);
+
+            globalDescriptorSetLayouts[eGlobalDescriptorSetLayoutPerFrame] = vulkanRHI->CreateDescriptorSetLayout(createInfo);
         }
 
-        for (size_t i = 0; i < renderEntities.size(); i++)
         {
-            const RenderEntity &renderEntity = renderEntities[i];
+            std::vector<vk::DescriptorSetLayoutBinding> meshPerMaterialBindings;
+            meshPerMaterialBindings.resize(6);
 
-            if (renderEntity.meshIndex < 0 || renderEntity.materialIndex < 0)
+            for (uint32_t i = 0; i < 5; i++)
             {
-                continue;
+                meshPerMaterialBindings[i].setBinding(i)
+                    .setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
+                    .setDescriptorCount(1)
+                    .setStageFlags(vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute);
             }
 
-            renderQueue[materialDatas[renderEntity.materialIndex].domain].push_back(static_cast<uint32_t>(i));
+            meshPerMaterialBindings[5].setBinding(5)
+                .setDescriptorType(vk::DescriptorType::eUniformBuffer)
+                .setDescriptorCount(1)
+                .setStageFlags(vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment);
+
+            vk::DescriptorSetLayoutCreateInfo createInfo;
+            createInfo.setBindings(meshPerMaterialBindings);
+
+            globalDescriptorSetLayouts[eGlobalDescriptorSetLayoutPBRMaterial] = vulkanRHI->CreateDescriptorSetLayout(createInfo);
         }
-
-        for (std::vector<uint32_t> &queue : renderQueue)
-        {
-            std::stable_sort(queue.begin(), queue.end(),
-                [this](uint32_t left, uint32_t right)
-                {
-                    return renderEntities[left].materialIndex < renderEntities[right].materialIndex;
-                });
-        }
-    }
-
-    void RenderResource::ResetRingBufferOffset()
-    {
-        storage.ringBufferEnds[vulkanRHI->GetCurrentFrameIndex()] = storage.ringBufferBegins[vulkanRHI->GetCurrentFrameIndex()];
-    }
-
-    void RenderResource::UpdatePerFramebuffer(std::shared_ptr<RenderScene> renderScene, std::shared_ptr<RenderCamera> camera)
-    {
-        glm::mat4 viewMatrix = camera->GetViewMatrix();
-        glm::mat4 projectMatrix = camera->GetProjectMatrix();
-        glm::vec3 cameraPosition = camera->GetPosition();
-        glm::vec3 ambientLight = renderScene->ambientLight.irradiance;
-        uint32_t pointLightCount = static_cast<uint32_t>(renderScene->pointLightList.lights.size());
-        
-        for(uint32_t i = 0; i< pointLightCount; i++)
-        {
-            glm::vec3 pointLightPositon = renderScene->pointLightList.lights[i].position;
-            glm::vec3 pointLightIntensity = renderScene->pointLightList.lights[i].intensity;
-            float pointLightRadius = renderScene->pointLightList.lights[i].calculateRadius();
-
-            meshPerFrameStorageBufferObject.pointLights[i].position = pointLightPositon;
-            meshPerFrameStorageBufferObject.pointLights[i].radius = pointLightRadius;
-            meshPerFrameStorageBufferObject.pointLights[i].intensity = pointLightIntensity;
-        }
-
-        glm::mat4 projectViewMatrix = projectMatrix * viewMatrix;
-
-        meshPerFrameStorageBufferObject.projectViewMatrix = projectViewMatrix;
-        meshPerFrameStorageBufferObject.inverseProjectViewMatrix = glm::inverse(projectViewMatrix);
-        meshPerFrameStorageBufferObject.cameraPosition = cameraPosition;
-        meshPerFrameStorageBufferObject.ambientLight = ambientLight;
-        meshPerFrameStorageBufferObject.pointLightCount = pointLightCount;
-        meshPerFrameStorageBufferObject.directionalLight.direcion = renderScene->directionLight.direction;
-        meshPerFrameStorageBufferObject.directionalLight.color = renderScene->directionLight.color;
-    }
-
-    void RenderResource::TransitionImageLayout(vk::Image image, vk::ImageLayout oldLayout, vk::ImageLayout newLayout)
-    {
-        vk::CommandBuffer commandBuffer = vulkanRHI->BeginOneTimeCommandBuffer();
-
-        vk::ImageSubresourceRange range;
-        range.setAspectMask(vk::ImageAspectFlagBits::eColor)
-            .setBaseArrayLayer(0)
-            .setBaseMipLevel(0)
-            .setLayerCount(1)
-            .setLevelCount(1);
-        vk::ImageMemoryBarrier barrier;
-        barrier.setImage(image)
-            .setOldLayout(oldLayout)
-            .setNewLayout(newLayout)
-            .setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-            .setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-            .setSubresourceRange(range);
-
-        vk::PipelineStageFlags srcStage;
-        vk::PipelineStageFlags dstStage;
-
-        if (oldLayout == vk::ImageLayout::eUndefined && newLayout == vk::ImageLayout::eTransferDstOptimal)
-        {
-            barrier.setSrcAccessMask(vk::AccessFlagBits::eNone)
-                .setDstAccessMask(vk::AccessFlagBits::eTransferWrite);
-            
-            srcStage = vk::PipelineStageFlagBits::eTopOfPipe;
-            dstStage = vk::PipelineStageFlagBits::eTransfer;
-        }
-        else if (oldLayout == vk::ImageLayout::eTransferDstOptimal &&
-                 newLayout == vk::ImageLayout::eShaderReadOnlyOptimal)
-        {
-            barrier.setSrcAccessMask(vk::AccessFlagBits::eTransferWrite)
-                .setDstAccessMask(vk::AccessFlagBits::eShaderRead);
-
-            srcStage = vk::PipelineStageFlagBits::eTransfer;
-            dstStage = vk::PipelineStageFlagBits::eFragmentShader;
-        }
-        // for getGuidAndDepthOfMouseClickOnRenderSceneForUI() get depthimage
-        else if (oldLayout == vk::ImageLayout::eDepthStencilAttachmentOptimal &&
-                 newLayout == vk::ImageLayout::eTransferSrcOptimal)
-        {
-            barrier.setSrcAccessMask(vk::AccessFlagBits::eDepthStencilAttachmentWrite)
-                .setDstAccessMask(vk::AccessFlagBits::eTransferRead);
-
-            srcStage = vk::PipelineStageFlagBits::eEarlyFragmentTests;
-            dstStage = vk::PipelineStageFlagBits::eTransfer;
-        }
-        else if (oldLayout == vk::ImageLayout::eTransferSrcOptimal &&
-                 newLayout == vk::ImageLayout::eDepthStencilAttachmentOptimal)
-        {
-            barrier.setSrcAccessMask(vk::AccessFlagBits::eTransferRead)
-                .setDstAccessMask(vk::AccessFlagBits::eDepthStencilAttachmentWrite);
-
-            srcStage = vk::PipelineStageFlagBits::eTransfer;
-            dstStage = vk::PipelineStageFlagBits::eEarlyFragmentTests;
-        }
-        // for generating mipmapped image
-        else if (oldLayout == vk::ImageLayout::eTransferDstOptimal &&
-                 newLayout == vk::ImageLayout::eTransferSrcOptimal)
-        {
-            barrier.setSrcAccessMask(vk::AccessFlagBits::eTransferWrite)
-                .setDstAccessMask(vk::AccessFlagBits::eTransferRead);
-
-            srcStage = vk::PipelineStageFlagBits::eTransfer;
-            dstStage = vk::PipelineStageFlagBits::eTransfer;
-        }
-        
-        vulkanRHI->CommandPipelineBarrier(commandBuffer, srcStage, dstStage, {}, {}, {}, {barrier});
-
-        vulkanRHI->EndOneTimeCommandBuffer(commandBuffer);
     }
 }
