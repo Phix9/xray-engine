@@ -9,7 +9,9 @@
 #include "render/renderScene.hpp"
 #include "render/renderCamera.hpp"
 #include "render/renderPass.hpp"
-#include "render/passes/mainCameraPass.hpp"
+#include "render/passes/deferredLightingPass.hpp"
+#include "render/passes/forwardLightingPass.hpp"
+#include "render/passes/EmptyPostProcessPass.hpp"
 
 namespace XrayEngine
 {
@@ -39,7 +41,9 @@ namespace XrayEngine
         std::shared_ptr<RenderScene> renderScene;
         std::shared_ptr<RenderCamera> renderCamera;
         std::shared_ptr<RenderResource> renderResource;
-        std::shared_ptr<MainCameraPass> mainCameraPass;
+        std::shared_ptr<DeferredLightingPass> deferredLightingPass;
+        std::shared_ptr<ForwardLightingPass> forwardLightingPass;
+        std::shared_ptr<EmptyPostProcessPass> emptyPostProcessPass;
 
         void ProcessRenderData();
     };

@@ -11,6 +11,7 @@
 #include "render/renderData.hpp"
 #include "render/renderScene.hpp"
 #include "render/renderCamera.hpp"
+#include "render/renderHelper.hpp"
 
 namespace XrayEngine
 {
@@ -21,15 +22,42 @@ namespace XrayEngine
         eGlobalDescriptorSetLayoutCount,
     };
 
+    enum GlobalDescriptorSetType : uint8_t
+    {
+        eGlobalDescriptorSetPerFrame,
+        eGlobalDescriptorSetCount,
+    };
+
     enum RenderPassType : uint8_t
     {
-        eRenderPassTypeMainCamera,
-        eRenderPassTypeCount,
+        eRenderPassTypeUndefined = ePassUndefined,
+        eRenderPassTypeDeferredLighting = ePassDeferredLighting,
+        eRenderPassTypeForwardLighting = ePassForwardLighting,
+        eRenderPassTypeTransparency = ePassTransparency,
+        eRenderPassTypeEmptyPostProcess = ePassPostProcess,
+        eRenderPassTypeCount = ePassCount,
+    };
+
+    enum RenderPassAttachment : uint8_t
+    {
+        eRenderPassAttachmentColor,
+        eRenderPassAttachmentGBufferA,
+        eRenderPassAttachmentGBufferB,
+        eRenderPassAttachmentGBufferC,
+        eRenderPassAttachmentCount,
     };
 
     struct RenderResourceInitInfo
     {
         std::shared_ptr<VulkanRHI> vulkanRHI;
+    };
+
+    struct FramebufferAttachment
+    {
+        vk::Image image;
+        vk::DeviceMemory memory;
+        vk::ImageView imageView;
+        vk::Format format;
     };
 
     struct RHIMesh
@@ -129,6 +157,8 @@ namespace XrayEngine
     class RenderResource
     {
     public:
+        uint32_t perFrameDynamicOffset;
+
         std::shared_ptr<VulkanRHI> vulkanRHI;
 
         std::vector<RHIMesh> meshPool;
@@ -136,10 +166,13 @@ namespace XrayEngine
         std::unordered_map<std::string, RHITexture> texturePool;
         std::unordered_map<std::string, MaterialLayout> materialLayouts;
         std::unordered_map<std::string, ShaderModule> shaderModules;
-        
+
         std::vector<vk::RenderPass> renderPasses{eRenderPassTypeCount};
+        std::vector<vk::DescriptorSet> globalDescriptorSets{eGlobalDescriptorSetCount};
         std::vector<vk::DescriptorSetLayout> globalDescriptorSetLayouts{eGlobalDescriptorSetLayoutCount};
-        
+
+        std::vector<FramebufferAttachment> framebufferAttachments;
+
         std::vector<uint32_t> renderObjects;
         std::vector<RenderEntity> renderEntities;
 
@@ -157,18 +190,21 @@ namespace XrayEngine
         void Quit();
         void CreateModel(std::string filePath);
         void CreateMaterial(std::string filePath);
-        void CreateStorageBuffer();
         void CreateRenderQueue();
         void ResetRingBufferOffset();
         void UpdatePerFramebuffer(std::shared_ptr<RenderScene> renderScene, std::shared_ptr<RenderCamera> camera);
         void TransitionImageLayout(vk::Image image, vk::ImageLayout oldLayout, vk::ImageLayout newLayout);
+        
+        private:
+        void CreateStorageBuffer();
+        void CreateFrameBufferAttachments();
 
-    private:
         RHIMesh CreateRHIMesh(const MeshData &meshData);
         RHITexture CreateRHITexture(const TextureData &textureData);
         RHIMaterial CreateRHIMaterial(const MaterialData &materialData);
         MaterialLayout CreateMaterialLayout(const MaterialData &materialData);
 
+        void SetupGlobalDescriptorSet();
         void SetupGlobalDescriptorSetLayout();
     };
 }

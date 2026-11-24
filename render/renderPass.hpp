@@ -13,13 +13,13 @@ namespace XrayEngine
         std::shared_ptr<RenderResource> renderResource;
     };
 
-    struct FramebufferAttachment
-    {
-        vk::Image image;
-        vk::DeviceMemory memory;
-        vk::ImageView imageView;
-        vk::Format format;
-    };
+    // struct FramebufferAttachment
+    // {
+    //     vk::Image image;
+    //     vk::DeviceMemory memory;
+    //     vk::ImageView imageView;
+    //     vk::Format format;
+    // };
 
     class RenderPass
     {
@@ -36,7 +36,9 @@ namespace XrayEngine
         std::shared_ptr<VulkanRHI> vulkanRHI;
         std::shared_ptr<RenderResource> renderResource;
 
-        vk::Framebuffer framebuffer;
-        std::vector<FramebufferAttachment> framebufferAttachments;
+        std::vector<RenderPipeline> renderPipelines;
+        std::vector<vk::DescriptorSetLayout> descriptorSetLayouts;
+        std::vector<vk::DescriptorSet> descriptorSets;
+        std::vector<vk::Framebuffer> swapchainFramebuffers;
     };
 }

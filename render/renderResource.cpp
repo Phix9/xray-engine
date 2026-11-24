@@ -5,8 +5,12 @@ namespace XrayEngine
     void RenderResource::Initialize(RenderResourceInitInfo initInfo)
     {
         vulkanRHI = initInfo.vulkanRHI;
+        CreateStorageBuffer();
         SetupGlobalDescriptorSetLayout();
+        SetupGlobalDescriptorSet();
         sampler = vulkanRHI->CreateDefaultLinearSampler();
+
+        CreateFrameBufferAttachments();
 
         TextureData defaultTextureData;
         defaultTextureData.width = 1;
@@ -164,6 +168,14 @@ namespace XrayEngine
     void RenderResource::ResetRingBufferOffset()
     {
         storage.ringBufferEnds[vulkanRHI->GetCurrentFrameIndex()] = storage.ringBufferBegins[vulkanRHI->GetCurrentFrameIndex()];
+
+        perFrameDynamicOffset = RoundUp(storage.ringBufferEnds[vulkanRHI->GetCurrentFrameIndex()],
+                                                 storage.minStorageBufferOffsetAlignment);
+
+        storage.ringBufferEnds[vulkanRHI->GetCurrentFrameIndex()] = perFrameDynamicOffset + sizeof(MeshPerFrameStorageBufferObject);
+
+        (*reinterpret_cast<MeshPerFrameStorageBufferObject *>(
+            reinterpret_cast<uintptr_t>(storage.mappedMemory) + perFrameDynamicOffset)) = meshPerFrameStorageBufferObject;
     }
 
     void RenderResource::UpdatePerFramebuffer(std::shared_ptr<RenderScene> renderScene, std::shared_ptr<RenderCamera> camera)
@@ -267,6 +279,80 @@ namespace XrayEngine
         vulkanRHI->CommandPipelineBarrier(commandBuffer, srcStage, dstStage, {}, {}, {}, {barrier});
 
         vulkanRHI->EndOneTimeCommandBuffer(commandBuffer);
+    }
+
+    void RenderResource::CreateFrameBufferAttachments()
+    {
+        framebufferAttachments.resize(eRenderPassAttachmentCount);
+
+        framebufferAttachments[eRenderPassAttachmentColor].format = vk::Format::eR8G8B8A8Srgb;
+        framebufferAttachments[eRenderPassAttachmentGBufferA].format = vk::Format::eR8G8B8A8Unorm;
+        framebufferAttachments[eRenderPassAttachmentGBufferB].format = vk::Format::eR8G8B8A8Unorm;
+        framebufferAttachments[eRenderPassAttachmentGBufferC].format = vk::Format::eR8G8B8A8Unorm;
+
+        {
+            vk::ImageCreateInfo imageCreateInfo;
+            imageCreateInfo.setImageType(vk::ImageType::e2D)
+                .setArrayLayers(1)
+                .setMipLevels(1)
+                .setExtent({vulkanRHI->GetSwapchainInfo().extent.width, vulkanRHI->GetSwapchainInfo().extent.height, 1})
+                .setFormat(framebufferAttachments[eRenderPassAttachmentColor].format)
+                .setTiling(vk::ImageTiling::eOptimal)
+                .setInitialLayout(vk::ImageLayout::eUndefined)
+                .setUsage(vk::ImageUsageFlagBits::eColorAttachment |
+                          vk::ImageUsageFlagBits::eSampled)
+                .setSamples(vk::SampleCountFlagBits::e1);
+
+            framebufferAttachments[eRenderPassAttachmentColor].image = vulkanRHI->CreateImage(imageCreateInfo, vk::MemoryPropertyFlagBits::eDeviceLocal, framebufferAttachments[eRenderPassAttachmentColor].memory);
+
+            vk::ImageSubresourceRange range;
+            range.setAspectMask(vk::ImageAspectFlagBits::eColor)
+                .setBaseArrayLayer(0)
+                .setLayerCount(1)
+                .setLevelCount(1)
+                .setBaseMipLevel(0);
+
+            vk::ImageViewCreateInfo imageViewCreateInfo;
+            imageViewCreateInfo.setImage(framebufferAttachments[eRenderPassAttachmentColor].image)
+                .setViewType(vk::ImageViewType::e2D)
+                .setFormat(framebufferAttachments[eRenderPassAttachmentColor].format)
+                .setSubresourceRange(range);
+
+            framebufferAttachments[eRenderPassAttachmentColor].imageView = vulkanRHI->CreateImageView(imageViewCreateInfo);
+        }
+
+        for (int i = eRenderPassAttachmentGBufferA; i <= eRenderPassAttachmentGBufferC; i++)
+        {
+            vk::ImageCreateInfo imageCreateInfo;
+            imageCreateInfo.setImageType(vk::ImageType::e2D)
+                .setArrayLayers(1)
+                .setMipLevels(1)
+                .setExtent({vulkanRHI->GetSwapchainInfo().extent.width, vulkanRHI->GetSwapchainInfo().extent.height, 1})
+                .setFormat(framebufferAttachments[i].format)
+                .setTiling(vk::ImageTiling::eOptimal)
+                .setInitialLayout(vk::ImageLayout::eUndefined)
+                .setUsage(vk::ImageUsageFlagBits::eInputAttachment |
+                          vk::ImageUsageFlagBits::eColorAttachment |
+                          vk::ImageUsageFlagBits::eTransientAttachment)
+                .setSamples(vk::SampleCountFlagBits::e1);
+
+            framebufferAttachments[i].image = vulkanRHI->CreateImage(imageCreateInfo, vk::MemoryPropertyFlagBits::eDeviceLocal, framebufferAttachments[i].memory);
+
+            vk::ImageSubresourceRange range;
+            range.setAspectMask(vk::ImageAspectFlagBits::eColor)
+                .setBaseArrayLayer(0)
+                .setLayerCount(1)
+                .setLevelCount(1)
+                .setBaseMipLevel(0);
+
+            vk::ImageViewCreateInfo imageViewCreateInfo;
+            imageViewCreateInfo.setImage(framebufferAttachments[i].image)
+                .setViewType(vk::ImageViewType::e2D)
+                .setFormat(framebufferAttachments[i].format)
+                .setSubresourceRange(range);
+
+            framebufferAttachments[i].imageView = vulkanRHI->CreateImageView(imageViewCreateInfo);
+        }
     }
 
     RHIMesh RenderResource::CreateRHIMesh(const MeshData &meshData)
@@ -526,6 +612,7 @@ namespace XrayEngine
 
         if (materialData.pass == ePassDeferredLighting)
         {
+            materialLayout.pass = ePassDeferredLighting;
             materialLayout.descriptorSetLayout = globalDescriptorSetLayouts[eGlobalDescriptorSetLayoutPBRMaterial];
             return materialLayout;
         }
@@ -655,8 +742,6 @@ namespace XrayEngine
         vk::PipelineDynamicStateCreateInfo dynamicState;
         dynamicState.setDynamicStates(dynamicStates);
 
-        const uint32_t subpassIndex = materialData.pass == Pass::ePassForwardLighting ? 2 : 0;
-
         vk::GraphicsPipelineCreateInfo createInfo;
         createInfo.setPVertexInputState(&vertexInputState)
             .setPInputAssemblyState(&inputAssemblyState)
@@ -667,8 +752,8 @@ namespace XrayEngine
             .setPColorBlendState(&colorBlendState)
             .setPDepthStencilState(&depthStencilState)
             .setPDynamicState(&dynamicState)
-            .setRenderPass(renderPasses[eRenderPassTypeMainCamera])
-            .setSubpass(subpassIndex)
+            .setRenderPass(renderPasses[materialData.pass])
+            .setSubpass(0)
             .setLayout(materialLayout.pipelineLayout);
 
         materialLayout.pipeline = vulkanRHI->CreateGraphicsPipeline(createInfo);
@@ -677,6 +762,29 @@ namespace XrayEngine
         vulkanRHI->DestroyShaderModule(fragShader);
 
         return materialLayout;
+    }
+
+    void RenderResource::SetupGlobalDescriptorSet()
+    {
+        vk::DescriptorSetAllocateInfo allocateInfo;
+        allocateInfo.setDescriptorPool(vulkanRHI->GetDescriptorPool())
+            .setDescriptorSetCount(1)
+            .setSetLayouts(globalDescriptorSetLayouts[eGlobalDescriptorSetLayoutPerFrame]);
+        globalDescriptorSets[eGlobalDescriptorSetPerFrame] = vulkanRHI->AllocateDescriptorSets(allocateInfo);
+
+        vk::DescriptorBufferInfo bufferInfo;
+        bufferInfo.setOffset(0)
+            .setRange(sizeof(MeshPerFrameStorageBufferObject))
+            .setBuffer(storage.ringBuffer);
+
+        vk::WriteDescriptorSet write;
+        write.setDescriptorType(vk::DescriptorType::eStorageBufferDynamic)
+            .setBufferInfo(bufferInfo)
+            .setDstSet(globalDescriptorSets[eGlobalDescriptorSetPerFrame])
+            .setDstBinding(0)
+            .setDescriptorCount(1);
+
+        vulkanRHI->UpdateDescriptorSets({write}, {});
     }
 
     void RenderResource::SetupGlobalDescriptorSetLayout()

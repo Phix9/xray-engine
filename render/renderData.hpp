@@ -88,9 +88,9 @@ namespace XrayEngine
 
     enum Pass : uint8_t
     {
-        ePassUndefined, 
-		ePassForwardLighting,
+        ePassUndefined,
 		ePassDeferredLighting,
+		ePassForwardLighting,
 		ePassTransparency,
 		ePassPostProcess,
 		ePassCount,

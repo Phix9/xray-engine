@@ -47,14 +47,24 @@ namespace XrayEngine
         renderResourceInitInfo.vulkanRHI = vulkanRHI;
         renderResource = std::make_shared<RenderResource>();
         renderResource->Initialize(renderResourceInitInfo);
-        
-        renderResource->CreateStorageBuffer();
 
-        MainCameraPassInitInfo mainCameraPassInitInfo;
-        mainCameraPassInitInfo.vulkanRHI = vulkanRHI;
-        mainCameraPassInitInfo.renderResource = renderResource;
-        mainCameraPass = std::make_shared<MainCameraPass>();
-        mainCameraPass->Initialize(&mainCameraPassInitInfo);
+        DeferredLightingPassInitInfo deferredLightingPassInitInfo;
+        deferredLightingPassInitInfo.vulkanRHI = vulkanRHI;
+        deferredLightingPassInitInfo.renderResource = renderResource;
+        deferredLightingPass = std::make_shared<DeferredLightingPass>();
+        deferredLightingPass->Initialize(&deferredLightingPassInitInfo);
+
+        ForwardLightingPassInitInfo forwardLightingPassInitInfo;
+        forwardLightingPassInitInfo.vulkanRHI = vulkanRHI;
+        forwardLightingPassInitInfo.renderResource = renderResource;
+        forwardLightingPass = std::make_shared<ForwardLightingPass>();
+        forwardLightingPass->Initialize(&forwardLightingPassInitInfo);
+
+        EmptyPostProcessPassInitInfo emptyPostProcessPassInitInfo;
+        emptyPostProcessPassInitInfo.vulkanRHI = vulkanRHI;
+        emptyPostProcessPassInitInfo.renderResource = renderResource;
+        emptyPostProcessPass = std::make_shared<EmptyPostProcessPass>();
+        emptyPostProcessPass->Initialize(&emptyPostProcessPassInitInfo);
 
         renderResource->CreateModel("asset/models/blue_archivekasumizawa_miyu/scene.gltf");
 
@@ -78,7 +88,11 @@ namespace XrayEngine
         vulkanRHI->WaitIdle();
 
         renderResource->Quit();
-        mainCameraPass->Quit();
+
+        deferredLightingPass->Quit();
+        forwardLightingPass->Quit();
+        emptyPostProcessPass->Quit();
+
         vulkanRHI->Quit();
     }
 
@@ -86,13 +100,14 @@ namespace XrayEngine
     {
         renderCamera->Update();
 
-        renderResource->ResetRingBufferOffset();
-
         renderResource->UpdatePerFramebuffer(renderScene, renderCamera);
+        renderResource->ResetRingBufferOffset();
 
         vulkanRHI->PrepareBeforeRender();
 
-        mainCameraPass->Draw();
+        deferredLightingPass->Draw();
+        forwardLightingPass->Draw();
+        emptyPostProcessPass->Draw();
 
         vulkanRHI->SubmitRendering();
     }
