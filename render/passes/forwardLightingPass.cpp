@@ -55,8 +55,18 @@ namespace XrayEngine
             .setColorAttachments(colorAttachmentRef)
             .setPDepthStencilAttachment(&depthAttachmentRef);
 
+        vk::SubpassDependency externalDependOnColorWriteDependency;
+        externalDependOnColorWriteDependency.setSrcSubpass(0)
+            .setDstSubpass(VK_SUBPASS_EXTERNAL)
+            .setSrcStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput)
+            .setDstStageMask(vk::PipelineStageFlagBits::eFragmentShader)
+            .setSrcAccessMask(vk::AccessFlagBits::eColorAttachmentWrite)
+            .setDstAccessMask(vk::AccessFlagBits::eShaderRead);
+
         vk::RenderPassCreateInfo createInfo;
-        createInfo.setAttachments(attachmentDescriptions).setSubpasses(subpass);
+        createInfo.setAttachments(attachmentDescriptions)
+            .setSubpasses(subpass)
+            .setDependencies(externalDependOnColorWriteDependency);
         renderResource->renderPasses[eRenderPassTypeForwardLighting] = vulkanRHI->CreateRenderPass(createInfo);
     }
 

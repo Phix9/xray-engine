@@ -158,9 +158,7 @@ namespace XrayEngine
             std::stable_sort(queue.begin(), queue.end(),
                              [this](uint32_t left, uint32_t right)
                              {
-                                 const MaterialLayout *leftLayout = &materialPool.at(renderEntities[left].materialReference).materialLayout;
-                                 const MaterialLayout *rightLayout = &materialPool.at(renderEntities[right].materialReference).materialLayout;
-                                 return std::less<const MaterialLayout *>()(leftLayout, rightLayout);
+                                 return renderEntities[left].materialReference < renderEntities[right].materialReference;
                              });
         }
     }
