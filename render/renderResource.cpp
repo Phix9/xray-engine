@@ -283,12 +283,10 @@ namespace XrayEngine
     {
         framebufferAttachments.resize(eRenderPassAttachmentCount);
 
-        framebufferAttachments[eRenderPassAttachmentColor].format = vk::Format::eR8G8B8A8Srgb;
-        framebufferAttachments[eRenderPassAttachmentGBufferA].format = vk::Format::eR8G8B8A8Unorm;
-        framebufferAttachments[eRenderPassAttachmentGBufferB].format = vk::Format::eR8G8B8A8Unorm;
-        framebufferAttachments[eRenderPassAttachmentGBufferC].format = vk::Format::eR8G8B8A8Unorm;
-
+        // Color attachment
         {
+            framebufferAttachments[eRenderPassAttachmentColor].format = vk::Format::eR8G8B8A8Srgb;
+
             vk::ImageCreateInfo imageCreateInfo;
             imageCreateInfo.setImageType(vk::ImageType::e2D)
                 .setArrayLayers(1)
@@ -319,22 +317,62 @@ namespace XrayEngine
             framebufferAttachments[eRenderPassAttachmentColor].imageView = vulkanRHI->CreateImageView(imageViewCreateInfo);
         }
 
-        for (int i = eRenderPassAttachmentGBufferA; i <= eRenderPassAttachmentGBufferC; i++)
+        // G buffers
         {
+            for (int i = eRenderPassAttachmentGBufferA; i <= eRenderPassAttachmentGBufferC; i++)
+            {
+                framebufferAttachments[i].format = vk::Format::eR8G8B8A8Unorm;
+
+                vk::ImageCreateInfo imageCreateInfo;
+                imageCreateInfo.setImageType(vk::ImageType::e2D)
+                    .setArrayLayers(1)
+                    .setMipLevels(1)
+                    .setExtent({vulkanRHI->GetSwapchainInfo().extent.width, vulkanRHI->GetSwapchainInfo().extent.height, 1})
+                    .setFormat(framebufferAttachments[i].format)
+                    .setTiling(vk::ImageTiling::eOptimal)
+                    .setInitialLayout(vk::ImageLayout::eUndefined)
+                    .setUsage(vk::ImageUsageFlagBits::eInputAttachment |
+                            vk::ImageUsageFlagBits::eColorAttachment |
+                            vk::ImageUsageFlagBits::eTransientAttachment)
+                    .setSamples(vk::SampleCountFlagBits::e1);
+
+                framebufferAttachments[i].image = vulkanRHI->CreateImage(imageCreateInfo, vk::MemoryPropertyFlagBits::eDeviceLocal, framebufferAttachments[i].memory);
+
+                vk::ImageSubresourceRange range;
+                range.setAspectMask(vk::ImageAspectFlagBits::eColor)
+                    .setBaseArrayLayer(0)
+                    .setLayerCount(1)
+                    .setLevelCount(1)
+                    .setBaseMipLevel(0);
+
+                vk::ImageViewCreateInfo imageViewCreateInfo;
+                imageViewCreateInfo.setImage(framebufferAttachments[i].image)
+                    .setViewType(vk::ImageViewType::e2D)
+                    .setFormat(framebufferAttachments[i].format)
+                    .setSubresourceRange(range);
+
+                framebufferAttachments[i].imageView = vulkanRHI->CreateImageView(imageViewCreateInfo);
+            }
+        }
+
+        // Transparency accum
+        {
+            framebufferAttachments[eRenderPassAttachmentTransparencyAccum].format = vk::Format::eR16G16B16A16Sfloat;
+
             vk::ImageCreateInfo imageCreateInfo;
             imageCreateInfo.setImageType(vk::ImageType::e2D)
                 .setArrayLayers(1)
                 .setMipLevels(1)
                 .setExtent({vulkanRHI->GetSwapchainInfo().extent.width, vulkanRHI->GetSwapchainInfo().extent.height, 1})
-                .setFormat(framebufferAttachments[i].format)
+                .setFormat(framebufferAttachments[eRenderPassAttachmentTransparencyAccum].format)
                 .setTiling(vk::ImageTiling::eOptimal)
                 .setInitialLayout(vk::ImageLayout::eUndefined)
-                .setUsage(vk::ImageUsageFlagBits::eInputAttachment |
-                          vk::ImageUsageFlagBits::eColorAttachment |
-                          vk::ImageUsageFlagBits::eTransientAttachment)
+                .setUsage(vk::ImageUsageFlagBits::eColorAttachment |
+                          vk::ImageUsageFlagBits::eSampled |
+                          vk::ImageUsageFlagBits::eInputAttachment)
                 .setSamples(vk::SampleCountFlagBits::e1);
 
-            framebufferAttachments[i].image = vulkanRHI->CreateImage(imageCreateInfo, vk::MemoryPropertyFlagBits::eDeviceLocal, framebufferAttachments[i].memory);
+            framebufferAttachments[eRenderPassAttachmentTransparencyAccum].image = vulkanRHI->CreateImage(imageCreateInfo, vk::MemoryPropertyFlagBits::eDeviceLocal, framebufferAttachments[eRenderPassAttachmentTransparencyAccum].memory);
 
             vk::ImageSubresourceRange range;
             range.setAspectMask(vk::ImageAspectFlagBits::eColor)
@@ -344,12 +382,47 @@ namespace XrayEngine
                 .setBaseMipLevel(0);
 
             vk::ImageViewCreateInfo imageViewCreateInfo;
-            imageViewCreateInfo.setImage(framebufferAttachments[i].image)
+            imageViewCreateInfo.setImage(framebufferAttachments[eRenderPassAttachmentTransparencyAccum].image)
                 .setViewType(vk::ImageViewType::e2D)
-                .setFormat(framebufferAttachments[i].format)
+                .setFormat(framebufferAttachments[eRenderPassAttachmentTransparencyAccum].format)
                 .setSubresourceRange(range);
 
-            framebufferAttachments[i].imageView = vulkanRHI->CreateImageView(imageViewCreateInfo);
+            framebufferAttachments[eRenderPassAttachmentTransparencyAccum].imageView = vulkanRHI->CreateImageView(imageViewCreateInfo);
+        }
+
+        // Transparency revealage
+        {
+            framebufferAttachments[eRenderPassAttachmentTransparencyRevealage].format = vk::Format::eR8Unorm;
+
+            vk::ImageCreateInfo imageCreateInfo;
+            imageCreateInfo.setImageType(vk::ImageType::e2D)
+                .setArrayLayers(1)
+                .setMipLevels(1)
+                .setExtent({vulkanRHI->GetSwapchainInfo().extent.width, vulkanRHI->GetSwapchainInfo().extent.height, 1})
+                .setFormat(framebufferAttachments[eRenderPassAttachmentTransparencyRevealage].format)
+                .setTiling(vk::ImageTiling::eOptimal)
+                .setInitialLayout(vk::ImageLayout::eUndefined)
+                .setUsage(vk::ImageUsageFlagBits::eColorAttachment |
+                          vk::ImageUsageFlagBits::eSampled |
+                          vk::ImageUsageFlagBits::eInputAttachment)
+                .setSamples(vk::SampleCountFlagBits::e1);
+
+            framebufferAttachments[eRenderPassAttachmentTransparencyRevealage].image = vulkanRHI->CreateImage(imageCreateInfo, vk::MemoryPropertyFlagBits::eDeviceLocal, framebufferAttachments[eRenderPassAttachmentTransparencyRevealage].memory);
+
+            vk::ImageSubresourceRange range;
+            range.setAspectMask(vk::ImageAspectFlagBits::eColor)
+                .setBaseArrayLayer(0)
+                .setLayerCount(1)
+                .setLevelCount(1)
+                .setBaseMipLevel(0);
+
+            vk::ImageViewCreateInfo imageViewCreateInfo;
+            imageViewCreateInfo.setImage(framebufferAttachments[eRenderPassAttachmentTransparencyRevealage].image)
+                .setViewType(vk::ImageViewType::e2D)
+                .setFormat(framebufferAttachments[eRenderPassAttachmentTransparencyRevealage].format)
+                .setSubresourceRange(range);
+
+            framebufferAttachments[eRenderPassAttachmentTransparencyRevealage].imageView = vulkanRHI->CreateImageView(imageViewCreateInfo);
         }
     }
 
@@ -491,7 +564,19 @@ namespace XrayEngine
     {
         if (materialLayouts.find(materialData.name) == materialLayouts.end())
         {
-            materialLayouts[materialData.name] = CreateMaterialLayout(materialData);
+            switch (materialData.pass)
+            {
+            default:
+            case ePassDeferredLighting:
+                materialLayouts[materialData.name] = CreateDeferredLightingMaterialLayout(materialData);
+                break;
+            case ePassForwardLighting:
+                materialLayouts[materialData.name] = CreateForwardLightingMaterialLayout(materialData);
+                break;
+            case ePassTransparency:
+                materialLayouts[materialData.name] = CreateTransparencyMaterialLayout(materialData);
+                break;
+            }
         }
 
         RHIMaterial material(materialLayouts[materialData.name]);
@@ -602,21 +687,23 @@ namespace XrayEngine
         return material;
     }
 
-    MaterialLayout RenderResource::CreateMaterialLayout(const MaterialData &materialData)
+    MaterialLayout RenderResource::CreateDeferredLightingMaterialLayout(const MaterialData& materialData)
     {
         MaterialLayout materialLayout;
 
-        materialLayout.pass = materialData.pass;
+        materialLayout.pass = ePassDeferredLighting;
+        materialLayout.descriptorSetLayout = globalDescriptorSetLayouts[eGlobalDescriptorSetLayoutPBRMaterial];
+        return materialLayout;
+    }
+    
+    MaterialLayout RenderResource::CreateForwardLightingMaterialLayout(const MaterialData& materialData)
+    {
+        MaterialLayout materialLayout;
 
-        if (materialData.pass == ePassDeferredLighting)
-        {
-            materialLayout.pass = ePassDeferredLighting;
-            materialLayout.descriptorSetLayout = globalDescriptorSetLayouts[eGlobalDescriptorSetLayoutPBRMaterial];
-            return materialLayout;
-        }
+        materialLayout.pass = ePassForwardLighting;
 
-        const ShaderModule::Bytes &vertSpirv = shaderModules.at(materialData.vertexShaderPath).bytes;
-        const ShaderModule::Bytes &fragSpirv = shaderModules.at(materialData.fragmentShaderPath).bytes;
+        const ShaderModule::Bytes &vertBytes = shaderModules.at(materialData.vertexShaderPath).bytes;
+        const ShaderModule::Bytes &fragBytes = shaderModules.at(materialData.fragmentShaderPath).bytes;
 
         const auto toByteCode = [](const ShaderModule::Bytes &spirv)
         {
@@ -625,8 +712,8 @@ namespace XrayEngine
             return byteCode;
         };
 
-        vk::ShaderModule vertShader = vulkanRHI->CreateShaderModule(toByteCode(vertSpirv));
-        vk::ShaderModule fragShader = vulkanRHI->CreateShaderModule(toByteCode(fragSpirv));
+        vk::ShaderModule vertShader = vulkanRHI->CreateShaderModule(toByteCode(vertBytes));
+        vk::ShaderModule fragShader = vulkanRHI->CreateShaderModule(toByteCode(fragBytes));
 
         uint32_t textureCount = 0;
         for (const std::vector<Parameter<TextureInfoData>> &slot : materialData.textures)
@@ -732,6 +819,174 @@ namespace XrayEngine
         vk::PipelineDepthStencilStateCreateInfo depthStencilState;
         depthStencilState.setDepthTestEnable(true)
             .setDepthWriteEnable(materialData.depthWrite)
+            .setDepthCompareOp(vk::CompareOp::eLess)
+            .setDepthBoundsTestEnable(false)
+            .setStencilTestEnable(false);
+
+        std::vector<vk::DynamicState> dynamicStates{vk::DynamicState::eViewport, vk::DynamicState::eScissor};
+        vk::PipelineDynamicStateCreateInfo dynamicState;
+        dynamicState.setDynamicStates(dynamicStates);
+
+        vk::GraphicsPipelineCreateInfo createInfo;
+        createInfo.setPVertexInputState(&vertexInputState)
+            .setPInputAssemblyState(&inputAssemblyState)
+            .setStages(shaderStages)
+            .setPViewportState(&viewportState)
+            .setPRasterizationState(&rasterizationState)
+            .setPMultisampleState(&multisampleState)
+            .setPColorBlendState(&colorBlendState)
+            .setPDepthStencilState(&depthStencilState)
+            .setPDynamicState(&dynamicState)
+            .setRenderPass(renderPasses[materialData.pass])
+            .setSubpass(0)
+            .setLayout(materialLayout.pipelineLayout);
+
+        materialLayout.pipeline = vulkanRHI->CreateGraphicsPipeline(createInfo);
+
+        vulkanRHI->DestroyShaderModule(vertShader);
+        vulkanRHI->DestroyShaderModule(fragShader);
+
+        return materialLayout;
+    }
+
+    MaterialLayout RenderResource::CreateTransparencyMaterialLayout(const MaterialData& materialData)
+    {
+        MaterialLayout materialLayout;
+
+        materialLayout.pass = ePassTransparency;
+
+        const ShaderModule::Bytes &vertBytes = shaderModules.at(materialData.vertexShaderPath).bytes;
+        const ShaderModule::Bytes &fragBytes = shaderModules.at(materialData.fragmentShaderPath).bytes;
+
+        const auto toByteCode = [](const ShaderModule::Bytes &spirv)
+        {
+            std::vector<unsigned char> byteCode(spirv.size() * sizeof(uint32_t));
+            memcpy(byteCode.data(), spirv.data(), byteCode.size());
+            return byteCode;
+        };
+
+        vk::ShaderModule vertShader = vulkanRHI->CreateShaderModule(toByteCode(vertBytes));
+        vk::ShaderModule fragShader = vulkanRHI->CreateShaderModule(toByteCode(fragBytes));
+
+        uint32_t textureCount = 0;
+        for (const std::vector<Parameter<TextureInfoData>> &slot : materialData.textures)
+        {
+            textureCount += static_cast<uint32_t>(slot.size());
+        }
+
+        std::vector<vk::DescriptorSetLayoutBinding> meshPerMaterialBindings;
+        meshPerMaterialBindings.reserve(static_cast<size_t>(textureCount) + 1);
+        for (uint32_t i = 0; i < textureCount; i++)
+        {
+            meshPerMaterialBindings.push_back(vk::DescriptorSetLayoutBinding()
+                                                  .setBinding(i)
+                                                  .setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
+                                                  .setDescriptorCount(1)
+                                                  .setStageFlags(vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment));
+        }
+        meshPerMaterialBindings.push_back(vk::DescriptorSetLayoutBinding()
+                                              .setBinding(textureCount)
+                                              .setDescriptorType(vk::DescriptorType::eUniformBuffer)
+                                              .setDescriptorCount(1)
+                                              .setStageFlags(vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment));
+
+        vk::DescriptorSetLayoutCreateInfo descriptorSetLayoutCreateInfo;
+        descriptorSetLayoutCreateInfo.setBindings(meshPerMaterialBindings);
+        materialLayout.descriptorSetLayout = vulkanRHI->CreateDescriptorSetLayout(descriptorSetLayoutCreateInfo);
+
+        std::vector<vk::DescriptorSetLayout> pipelineDescriptorSetLayouts = {globalDescriptorSetLayouts[eGlobalDescriptorSetLayoutPerFrame],
+                                                                             materialLayout.descriptorSetLayout};
+        vk::PipelineLayoutCreateInfo pipelineLayoutCreateInfo;
+        pipelineLayoutCreateInfo.setSetLayouts(pipelineDescriptorSetLayouts);
+        materialLayout.pipelineLayout = vulkanRHI->CreatePipelineLayout(pipelineLayoutCreateInfo);
+
+        vk::PipelineShaderStageCreateInfo vertShaderStage;
+        vertShaderStage.setStage(vk::ShaderStageFlagBits::eVertex)
+            .setModule(vertShader)
+            .setPName("main");
+        vk::PipelineShaderStageCreateInfo fragShaderStage;
+        fragShaderStage.setStage(vk::ShaderStageFlagBits::eFragment)
+            .setModule(fragShader)
+            .setPName("main");
+        std::vector<vk::PipelineShaderStageCreateInfo> shaderStages{vertShaderStage, fragShaderStage};
+
+        vk::PipelineVertexInputStateCreateInfo vertexInputState;
+        std::vector<vk::VertexInputAttributeDescription> attributeDescriptions = MeshVertex::GetAttributeDescriptions();
+        std::vector<vk::VertexInputBindingDescription> bindingDescriptions = MeshVertex::GetBindingDescriptions();
+        vertexInputState.setVertexAttributeDescriptions(attributeDescriptions)
+            .setVertexBindingDescriptions(bindingDescriptions);
+
+        vk::PrimitiveTopology topology = vk::PrimitiveTopology::eTriangleList;
+        switch (materialData.topology)
+        {
+        case Topology::ePointList:
+            topology = vk::PrimitiveTopology::ePointList;
+            break;
+        case Topology::eLineList:
+            topology = vk::PrimitiveTopology::eLineList;
+            break;
+        case Topology::eLineStrip:
+            topology = vk::PrimitiveTopology::eLineStrip;
+            break;
+        case Topology::eTriangleList:
+            topology = vk::PrimitiveTopology::eTriangleList;
+            break;
+        case Topology::eTriangleStrip:
+            topology = vk::PrimitiveTopology::eTriangleStrip;
+            break;
+        case Topology::ePatchList:
+            topology = vk::PrimitiveTopology::ePatchList;
+            break;
+        default:
+            break;
+        }
+        vk::PipelineInputAssemblyStateCreateInfo inputAssemblyState;
+        inputAssemblyState.setPrimitiveRestartEnable(false)
+            .setTopology(topology);
+
+        vk::PipelineViewportStateCreateInfo viewportState;
+        vk::Viewport viewport = vulkanRHI->GetSwapchainInfo().viewport;
+        vk::Rect2D scissor = vulkanRHI->GetSwapchainInfo().scissor;
+        viewportState.setViewports(viewport)
+            .setScissors(scissor);
+
+        vk::PipelineRasterizationStateCreateInfo rasterizationState;
+        rasterizationState.setRasterizerDiscardEnable(false)
+            .setCullMode(static_cast<vk::CullModeFlagBits>(static_cast<uint32_t>(materialData.cullMode)))
+            .setFrontFace(vk::FrontFace::eCounterClockwise)
+            .setPolygonMode(static_cast<vk::PolygonMode>(static_cast<uint32_t>(materialData.polygonMode)))
+            .setLineWidth(1.0f);
+
+        vk::PipelineMultisampleStateCreateInfo multisampleState;
+        multisampleState.setSampleShadingEnable(false)
+            .setRasterizationSamples(vk::SampleCountFlagBits::e1);
+
+        std::vector<vk::PipelineColorBlendAttachmentState> colorBlendAttachmentStates(2);
+        colorBlendAttachmentStates[0].setBlendEnable(true)
+            .setSrcColorBlendFactor(vk::BlendFactor::eOne)
+            .setDstColorBlendFactor(vk::BlendFactor::eOne)
+            .setColorBlendOp(vk::BlendOp::eAdd)
+            .setSrcAlphaBlendFactor(vk::BlendFactor::eOne)
+            .setDstAlphaBlendFactor(vk::BlendFactor::eOne)
+            .setAlphaBlendOp(vk::BlendOp::eAdd)
+            .setColorWriteMask(vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+                               vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA);
+        colorBlendAttachmentStates[1].setBlendEnable(true)
+            .setSrcColorBlendFactor(vk::BlendFactor::eZero)
+            .setDstColorBlendFactor(vk::BlendFactor::eOneMinusSrcColor)
+            .setColorBlendOp(vk::BlendOp::eAdd)
+            .setSrcAlphaBlendFactor(vk::BlendFactor::eZero)
+            .setDstAlphaBlendFactor(vk::BlendFactor::eOneMinusSrcColor)
+            .setAlphaBlendOp(vk::BlendOp::eAdd)
+            .setColorWriteMask(vk::ColorComponentFlagBits::eR);
+
+        vk::PipelineColorBlendStateCreateInfo colorBlendState;
+        colorBlendState.setLogicOpEnable(false)
+            .setAttachments(colorBlendAttachmentStates);
+
+        vk::PipelineDepthStencilStateCreateInfo depthStencilState;
+        depthStencilState.setDepthTestEnable(true)
+            .setDepthWriteEnable(false)
             .setDepthCompareOp(vk::CompareOp::eLess)
             .setDepthBoundsTestEnable(false)
             .setStencilTestEnable(false);

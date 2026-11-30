@@ -27,7 +27,7 @@ namespace XrayEngine
         colorAttachment.setFormat(renderResource->framebufferAttachments[eRenderPassAttachmentColor].format)
             .setSamples(vk::SampleCountFlagBits::e1)
             .setInitialLayout(vk::ImageLayout::eColorAttachmentOptimal)
-            .setFinalLayout(vk::ImageLayout::eShaderReadOnlyOptimal)
+            .setFinalLayout(vk::ImageLayout::eColorAttachmentOptimal)
             .setLoadOp(vk::AttachmentLoadOp::eLoad)
             .setStoreOp(vk::AttachmentStoreOp::eStore)
             .setStencilLoadOp(vk::AttachmentLoadOp::eDontCare)
@@ -55,18 +55,9 @@ namespace XrayEngine
             .setColorAttachments(colorAttachmentRef)
             .setPDepthStencilAttachment(&depthAttachmentRef);
 
-        vk::SubpassDependency externalDependOnColorWriteDependency;
-        externalDependOnColorWriteDependency.setSrcSubpass(0)
-            .setDstSubpass(VK_SUBPASS_EXTERNAL)
-            .setSrcStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput)
-            .setDstStageMask(vk::PipelineStageFlagBits::eFragmentShader)
-            .setSrcAccessMask(vk::AccessFlagBits::eColorAttachmentWrite)
-            .setDstAccessMask(vk::AccessFlagBits::eShaderRead);
-
         vk::RenderPassCreateInfo createInfo;
         createInfo.setAttachments(attachmentDescriptions)
-            .setSubpasses(subpass)
-            .setDependencies(externalDependOnColorWriteDependency);
+            .setSubpasses(subpass);
         renderResource->renderPasses[eRenderPassTypeForwardLighting] = vulkanRHI->CreateRenderPass(createInfo);
     }
 

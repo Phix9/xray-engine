@@ -44,6 +44,8 @@ namespace XrayEngine
         eRenderPassAttachmentGBufferA,
         eRenderPassAttachmentGBufferB,
         eRenderPassAttachmentGBufferC,
+        eRenderPassAttachmentTransparencyAccum,
+        eRenderPassAttachmentTransparencyRevealage,
         eRenderPassAttachmentCount,
     };
 
@@ -202,7 +204,10 @@ namespace XrayEngine
         RHIMesh CreateRHIMesh(const MeshData &meshData);
         RHITexture CreateRHITexture(const TextureData &textureData);
         RHIMaterial CreateRHIMaterial(const MaterialData &materialData);
-        MaterialLayout CreateMaterialLayout(const MaterialData &materialData);
+        
+        MaterialLayout CreateDeferredLightingMaterialLayout(const MaterialData& materialData);
+        MaterialLayout CreateForwardLightingMaterialLayout(const MaterialData& materialData);
+        MaterialLayout CreateTransparencyMaterialLayout(const MaterialData& materialData);
 
         void SetupGlobalDescriptorSet();
         void SetupGlobalDescriptorSetLayout();

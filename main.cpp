@@ -6,8 +6,8 @@ using namespace XrayEngine;
 
 struct WindowCreateInfo
 {
-    int width{800};
-    int height{800};
+    int width{1000};
+    int height{1000};
     const char *title{"XrayEngine"};
     bool isFullScreen{false};
 };

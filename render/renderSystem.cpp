@@ -60,6 +60,12 @@ namespace XrayEngine
         forwardLightingPass = std::make_shared<ForwardLightingPass>();
         forwardLightingPass->Initialize(&forwardLightingPassInitInfo);
 
+        TransparencyPassInitInfo transparencyPassInitInfo;
+        transparencyPassInitInfo.vulkanRHI = vulkanRHI;
+        transparencyPassInitInfo.renderResource = renderResource;
+        transparencyPass = std::make_shared<TransparencyPass>();
+        transparencyPass->Initialize(&transparencyPassInitInfo);
+
         EmptyPostProcessPassInitInfo emptyPostProcessPassInitInfo;
         emptyPostProcessPassInitInfo.vulkanRHI = vulkanRHI;
         emptyPostProcessPassInitInfo.renderResource = renderResource;
@@ -91,6 +97,7 @@ namespace XrayEngine
 
         deferredLightingPass->Quit();
         forwardLightingPass->Quit();
+        transparencyPass->Quit();
         emptyPostProcessPass->Quit();
 
         vulkanRHI->Quit();
@@ -101,12 +108,12 @@ namespace XrayEngine
         renderCamera->Update();
 
         renderResource->UpdatePerFramebuffer(renderScene, renderCamera);
-        renderResource->ResetRingBufferOffset();
-
         vulkanRHI->PrepareBeforeRender();
+        renderResource->ResetRingBufferOffset();
 
         deferredLightingPass->Draw();
         forwardLightingPass->Draw();
+        transparencyPass->Draw();
         emptyPostProcessPass->Draw();
 
         vulkanRHI->SubmitRendering();

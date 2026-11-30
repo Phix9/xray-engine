@@ -11,7 +11,8 @@
 #include "render/renderPass.hpp"
 #include "render/passes/deferredLightingPass.hpp"
 #include "render/passes/forwardLightingPass.hpp"
-#include "render/passes/EmptyPostProcessPass.hpp"
+#include "render/passes/transparencyPass.hpp"
+#include "render/passes/emptyPostProcessPass.hpp"
 
 namespace XrayEngine
 {
@@ -43,6 +44,7 @@ namespace XrayEngine
         std::shared_ptr<RenderResource> renderResource;
         std::shared_ptr<DeferredLightingPass> deferredLightingPass;
         std::shared_ptr<ForwardLightingPass> forwardLightingPass;
+        std::shared_ptr<TransparencyPass> transparencyPass;
         std::shared_ptr<EmptyPostProcessPass> emptyPostProcessPass;
 
         void ProcessRenderData();

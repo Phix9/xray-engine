@@ -116,11 +116,15 @@ namespace XrayEngine
             deviceQueueCreateInfos.push_back(deviceQueueCreateInfo);
         }
 
+        vk::PhysicalDeviceFeatures deviceFeatures;
+        deviceFeatures.setIndependentBlend(true);
+
         vk::DeviceCreateInfo createInfo;
         createInfo.setPQueueCreateInfos(deviceQueueCreateInfos.data())
             .setQueueCreateInfoCount(static_cast<uint32_t>(deviceQueueCreateInfos.size()))
             .setEnabledExtensionCount(static_cast<uint32_t>(deviceExtensions.size()))
-            .setPEnabledExtensionNames(deviceExtensions);
+            .setPEnabledExtensionNames(deviceExtensions)
+            .setPEnabledFeatures(&deviceFeatures);
         device = physicalDevice.createDevice(createInfo);
 
         graphicsQueue = device.getQueue(queueFamilyIndices.graphicsFamily.value(), 0);
@@ -291,7 +295,7 @@ namespace XrayEngine
         poolSizes[2].setType(vk::DescriptorType::eCombinedImageSampler)
             .setDescriptorCount(maxMaterialCount * maxTextureCountPerMaterial);
         poolSizes[3].setType(vk::DescriptorType::eInputAttachment)
-            .setDescriptorCount(4);
+            .setDescriptorCount(8);
 
         vk::DescriptorPoolCreateInfo createInfo;
         createInfo.setPoolSizes(poolSizes)
