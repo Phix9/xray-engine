@@ -23,6 +23,8 @@ namespace XrayEngine
 
         defalutTexture.push_back(CreateRHITexture(defaultTextureData));
         std::free(defaultTextureData.pixels);
+
+        CreateChromaticsResource();
     }
 
     void RenderResource::Quit()
@@ -53,7 +55,7 @@ namespace XrayEngine
             }
         }
 
-        for (auto &[path, texture] : texturePool)
+        for (auto &[textureAssetInfo, texture] : texturePool)
         {
             if (texture.imageView)
             {
@@ -65,6 +67,22 @@ namespace XrayEngine
                 vulkanRHI->DestroyImage(texture.image);
                 vulkanRHI->FreeMemory(texture.memory);
             }
+        }
+
+        if (chromaticsResource.colorLUT.imageView)
+        {
+            vulkanRHI->DestroyImageView(chromaticsResource.colorLUT.imageView);
+        }
+
+        if (chromaticsResource.colorLUT.image)
+        {
+            vulkanRHI->DestroyImage(chromaticsResource.colorLUT.image);
+            vulkanRHI->FreeMemory(chromaticsResource.colorLUT.memory);
+        }
+
+        if (chromaticsResource.colorLUTSampler)
+        {
+            vulkanRHI->DestroySampler(chromaticsResource.colorLUTSampler);
         }
 
         if (sampler)
@@ -87,19 +105,19 @@ namespace XrayEngine
 
     void RenderResource::CreateMaterial(std::string filePath)
     {
-        std::unordered_map<std::string, TextureData> textureDatas;
+        std::unordered_map<TextureAssetInfo, TextureData> textureDatas;
         MaterialData materialData;
 
         AssetLoader::LoadMaterial(filePath, materialData, textureDatas, shaderModules);
 
-        for (auto &[path, textureData] : textureDatas)
+        for (auto &[textureAssetInfo, textureData] : textureDatas)
         {
-            if (texturePool.find(path) != texturePool.end())
+            if (texturePool.find(textureAssetInfo) != texturePool.end())
             {
                 continue;
             }
 
-            texturePool[path] = CreateRHITexture(textureData);
+            texturePool[textureAssetInfo] = CreateRHITexture(textureData);
         }
 
         materialPool.emplace(materialData.name, CreateRHIMaterial(materialData));
@@ -273,6 +291,34 @@ namespace XrayEngine
             srcStage = vk::PipelineStageFlagBits::eTransfer;
             dstStage = vk::PipelineStageFlagBits::eTransfer;
         }
+        // storage image written by a compute shader, e.g. the 3D colour LUT
+        else if (oldLayout == vk::ImageLayout::eUndefined &&
+                 newLayout == vk::ImageLayout::eGeneral)
+        {
+            barrier.setSrcAccessMask(vk::AccessFlagBits::eNone)
+                .setDstAccessMask(vk::AccessFlagBits::eShaderWrite);
+
+            srcStage = vk::PipelineStageFlagBits::eTopOfPipe;
+            dstStage = vk::PipelineStageFlagBits::eComputeShader;
+        }
+        // hand a compute written storage image over to the samplers
+        else if (oldLayout == vk::ImageLayout::eGeneral &&
+                 newLayout == vk::ImageLayout::eShaderReadOnlyOptimal)
+        {
+            barrier.setSrcAccessMask(vk::AccessFlagBits::eShaderWrite)
+                .setDstAccessMask(vk::AccessFlagBits::eShaderRead);
+
+            srcStage = vk::PipelineStageFlagBits::eComputeShader;
+            dstStage = vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eComputeShader;
+        }
+        else
+        {
+            barrier.setSrcAccessMask(vk::AccessFlagBits::eMemoryWrite)
+                .setDstAccessMask(vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite);
+
+            srcStage = vk::PipelineStageFlagBits::eAllCommands;
+            dstStage = vk::PipelineStageFlagBits::eAllCommands;
+        }
 
         vulkanRHI->CommandPipelineBarrier(commandBuffer, srcStage, dstStage, {}, {}, {}, {barrier});
 
@@ -285,7 +331,7 @@ namespace XrayEngine
 
         // Color attachment
         {
-            framebufferAttachments[eRenderPassAttachmentColor].format = vk::Format::eR8G8B8A8Srgb;
+            framebufferAttachments[eRenderPassAttachmentColor].format = vk::Format::eR16G16B16A16Sfloat;
 
             vk::ImageCreateInfo imageCreateInfo;
             imageCreateInfo.setImageType(vk::ImageType::e2D)
@@ -469,17 +515,42 @@ namespace XrayEngine
         {
             mesh.indexCount = static_cast<uint32_t>(meshData.indices.size());
 
-            vk::DeviceSize indexSize = meshData.indices.size() * sizeof(uint32_t);
+            if (mesh.indexCount > 0)
+            {
+                vk::DeviceSize indexSize = meshData.indices.size() * sizeof(uint32_t);
 
-            vk::BufferCreateInfo createInfo;
-            createInfo.setSize(indexSize)
-                .setUsage(vk::BufferUsageFlagBits::eIndexBuffer)
-                .setSharingMode(vk::SharingMode::eExclusive);
-            mesh.indexBuffer = vulkanRHI->CreateBuffer(createInfo, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent, mesh.indexBufferMemory);
+                vk::Buffer stagingBuffer;
+                vk::DeviceMemory stagingBufferMemory;
 
-            void *ptr = vulkanRHI->MapMemory(mesh.indexBufferMemory, 0, indexSize);
-            memcpy(ptr, meshData.indices.data(), indexSize);
-            vulkanRHI->UnmapMemory(mesh.indexBufferMemory);
+                vk::BufferCreateInfo createInfo;
+                createInfo.setSize(indexSize)
+                    .setUsage(vk::BufferUsageFlagBits::eTransferSrc)
+                    .setSharingMode(vk::SharingMode::eExclusive);
+                stagingBuffer = vulkanRHI->CreateBuffer(createInfo, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent, stagingBufferMemory);
+
+                createInfo.setSize(indexSize)
+                    .setUsage(vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eIndexBuffer)
+                    .setSharingMode(vk::SharingMode::eExclusive);
+                mesh.indexBuffer = vulkanRHI->CreateBuffer(createInfo, vk::MemoryPropertyFlagBits::eDeviceLocal, mesh.indexBufferMemory);
+
+                void *ptr = vulkanRHI->MapMemory(stagingBufferMemory, 0, indexSize);
+                memcpy(ptr, meshData.indices.data(), indexSize);
+                vulkanRHI->UnmapMemory(stagingBufferMemory);
+
+                vk::CommandBuffer commandBuffer = vulkanRHI->BeginOneTimeCommandBuffer();
+
+                vk::BufferCopy region;
+                region.setSrcOffset(0)
+                    .setDstOffset(0)
+                    .setSize(indexSize);
+
+                vulkanRHI->CommandCopyBuffer(commandBuffer, stagingBuffer, mesh.indexBuffer, region);
+
+                vulkanRHI->EndOneTimeCommandBuffer(commandBuffer);
+
+                vulkanRHI->DestroyBuffer(stagingBuffer);
+                vulkanRHI->FreeMemory(stagingBufferMemory);
+            }
         }
 
         return mesh;
@@ -489,7 +560,9 @@ namespace XrayEngine
     {
         RHITexture texture;
 
-        vk::DeviceSize textureSize = textureData.width * textureData.height * 4;
+        vk::DeviceSize textureSize = static_cast<vk::DeviceSize>(textureData.width) *
+                                     textureData.height *
+                                     FormatBytesPerPixel(textureData.format);
 
         vk::Buffer stagingBuffer;
         vk::DeviceMemory stagingBufferMemory;
@@ -585,7 +658,7 @@ namespace XrayEngine
         {
             for (const Parameter<TextureInfoData> &texture : textureSlot)
             {
-                material.textureReferences.push_back(texture.value.path);
+                material.textureReferences.push_back(TextureAssetInfo{texture.value.path, texture.value.colorSpace});
             }
         }
 
@@ -642,7 +715,7 @@ namespace XrayEngine
         for (uint32_t i = 0; i < samplerCount; i++)
         {
             vk::ImageView imageView = defalutTexture[0].imageView;
-            if (i < textureCount && !material.textureReferences[i].empty())
+            if (i < textureCount && !material.textureReferences[i].path.empty())
             {
                 const auto it = texturePool.find(material.textureReferences[i]);
                 if (it != texturePool.end())
@@ -685,6 +758,53 @@ namespace XrayEngine
         vulkanRHI->UpdateDescriptorSets(writes, {});
 
         return material;
+    }
+
+    void RenderResource::CreateChromaticsResource()
+    {
+        constexpr uint32_t lutSize = 32;
+
+        vk::ImageCreateInfo imageCreateInfo;
+        imageCreateInfo.setImageType(vk::ImageType::e3D)
+            .setFormat(vk::Format::eR16G16B16A16Sfloat)
+            .setExtent({lutSize, lutSize, lutSize})
+            .setMipLevels(1)
+            .setArrayLayers(1)
+            .setSamples(vk::SampleCountFlagBits::e1)
+            .setTiling(vk::ImageTiling::eOptimal)
+            .setUsage(vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled)
+            .setSharingMode(vk::SharingMode::eExclusive)
+            .setInitialLayout(vk::ImageLayout::eUndefined);
+
+        chromaticsResource.colorLUT.image = vulkanRHI->CreateImage(imageCreateInfo, vk::MemoryPropertyFlagBits::eDeviceLocal, chromaticsResource.colorLUT.memory);
+
+        vk::ImageSubresourceRange range;
+        range.setAspectMask(vk::ImageAspectFlagBits::eColor)
+            .setBaseMipLevel(0)
+            .setLevelCount(1)
+            .setBaseArrayLayer(0)
+            .setLayerCount(1);
+
+        vk::ImageViewCreateInfo viewCreateInfo;
+        viewCreateInfo.setImage(chromaticsResource.colorLUT.image)
+            .setViewType(vk::ImageViewType::e3D)
+            .setFormat(imageCreateInfo.format)
+            .setSubresourceRange(range);
+        chromaticsResource.colorLUT.imageView = vulkanRHI->CreateImageView(viewCreateInfo);
+
+        TransitionImageLayout(chromaticsResource.colorLUT.image, vk::ImageLayout::eUndefined, vk::ImageLayout::eGeneral);
+
+        vk::SamplerCreateInfo samplerCreateInfo;
+        samplerCreateInfo.setMagFilter(vk::Filter::eLinear)
+            .setMinFilter(vk::Filter::eLinear)
+            .setMipmapMode(vk::SamplerMipmapMode::eNearest)
+            .setAddressModeU(vk::SamplerAddressMode::eClampToEdge)
+            .setAddressModeV(vk::SamplerAddressMode::eClampToEdge)
+            .setAddressModeW(vk::SamplerAddressMode::eClampToEdge)
+            .setAnisotropyEnable(false)
+            .setCompareEnable(false)
+            .setUnnormalizedCoordinates(false);
+        chromaticsResource.colorLUTSampler = vulkanRHI->CreateSampler(samplerCreateInfo);
     }
 
     MaterialLayout RenderResource::CreateDeferredLightingMaterialLayout(const MaterialData& materialData)
@@ -837,7 +957,7 @@ namespace XrayEngine
             .setPColorBlendState(&colorBlendState)
             .setPDepthStencilState(&depthStencilState)
             .setPDynamicState(&dynamicState)
-            .setRenderPass(renderPasses[materialData.pass])
+            .setRenderPass(renderPasses[eRenderPassTypeForwardLighting])
             .setSubpass(0)
             .setLayout(materialLayout.pipelineLayout);
 
@@ -1005,7 +1125,7 @@ namespace XrayEngine
             .setPColorBlendState(&colorBlendState)
             .setPDepthStencilState(&depthStencilState)
             .setPDynamicState(&dynamicState)
-            .setRenderPass(renderPasses[materialData.pass])
+            .setRenderPass(renderPasses[eRenderPassTypeTransparency])
             .setSubpass(0)
             .setLayout(materialLayout.pipelineLayout);
 

@@ -1,0 +1,47 @@
+#version 450
+
+#extension GL_GOOGLE_include_directive : enable
+
+#include "chromatics/ACESUtilities.comp"
+#include "chromatics/chromaticsCommon.comp"
+#include "chromatics/ACESCommon.comp"
+#include "chromatics/ACESTonescale.comp"
+#include "chromatics/ACESOutputTransform.comp"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 8) in;
+
+// The 32^3 colour lookup table, written by this shader.
+layout(set = 0, binding = 0, rgba16f) uniform image3D uColorLUT;
+
+// uReachTable (1), uGamutTable (2) and uGammaTable (3) are declared by
+// ACESOutputTransform.comp.
+layout(set = 0, binding = 4, std140) uniform ChromaticsParams
+{
+    mat3 LIMIT_RGB_TO_XYZ;
+    mat3 LIMIT_XYZ_TO_RGB;
+    float peakLuminance;
+} uParams;
+
+void main()
+{
+    uvec3 threadID = gl_GlobalInvocationID;
+
+    // Texel i covers the log value i / side.
+    vec3 neutral = lutInvSideLength * vec3(threadID);
+
+    // Decode the log value back into an HDR scene linear colour.
+    vec3 linearColor = LogToLinearColor(neutral);
+
+    ODTParams params = InitODTParams(
+        uParams.peakLuminance,
+        uParams.LIMIT_RGB_TO_XYZ,
+        uParams.LIMIT_XYZ_TO_RGB);
+
+    // Bake the ACES output transform into the table.
+    vec3 XYZ = OutputTransformFoward(linearColor, params);
+
+    // OutputTransformFoward() returns XYZ, the table stores linear sRGB.
+    vec3 linearRGB = max(mul(uParams.LIMIT_XYZ_TO_RGB, XYZ), vec3(0.0));
+
+    imageStore(uColorLUT, ivec3(threadID), vec4(linearRGB, 1.0));
+}

@@ -9,7 +9,7 @@ namespace XrayEngine
     };
 
     class EmptyPostProcessPass : public RenderPass
-    {   
+    {
         enum RenderPipelineType : uint8_t
         {
             eRenderPipelineTypeEmptyPostProcess,

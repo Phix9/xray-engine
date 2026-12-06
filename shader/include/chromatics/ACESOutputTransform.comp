@@ -1,0 +1,808 @@
+#ifndef ACES_OUTPUT_TRANSFORM_COMP
+#define ACES_OUTPUT_TRANSFORM_COMP
+
+// Gamut compression constants
+const float smoothCusps = 0.12;
+const float smoothM = 0.27;
+const float cuspMidBlend = 1.3;
+
+const float focusGainBlend = 0.3;
+const float focusAdjustGain = 0.55;
+const float focusDistance = 1.35;
+const float focusDistanceScaling = 1.75;
+
+// Constant used in gamut mapping
+const float compressionThreshold = 0.75;
+
+const int tableSize = 360;       // add 1 extra entry at end that is to duplicate first entry for wrapped hue
+const int additionalTableEntries = 2; // allots for extra entries to wrap the hues without special cases
+const int totalTableSize = tableSize + additionalTableEntries;
+const int baseIndex = 1; // array index for smallest hue, which is not necessarily a 0.0 hue angle
+
+const float gammaMinimum = 0.0;
+const float gammaMaximum = 5.0;
+const float gammaSearchStep = 0.4;
+const float gammaAccuracy = 1e-5;
+
+const float referenceLuminance = 100.0;
+
+// CAM Parameters
+const float L_A = 100.0;
+const float Y_b = 20.0;
+
+const float ac_resp = 1.0;
+const float ra = 2.0 * ac_resp;
+const float ba = 0.05 + (2.0 - ra);
+
+const vec3 surround = vec3(0.9, 0.59, 0.9);
+
+const mat3 panlrcm = mat3(
+	460.0,  451.0,  288.0 ,
+	460.0, -891.0, -261.0 ,
+	460.0, -220.0, -6300.0);
+
+layout(set = 0, binding = 1) uniform sampler2D uReachTable;
+layout(set = 0, binding = 2) uniform sampler2D uGamutTable;
+layout(set = 0, binding = 3) uniform sampler2D uGammaTable;
+
+struct ODTParams
+{
+    float peakLuminance;
+
+    // Tonescale // Set via TSParams structure
+    float n_r; // normalized white in nits (what 1.0 should be)
+    float g;   // surround / contrast
+    float t_1; // shadow toe or flare/glare compensation
+    float c_t;
+    float s_2;
+    float u_2;
+    float m_2;
+
+    // Chroma Compression
+    float limitJmax;
+    float midJ;
+    float model_gamma;
+    float sat;
+    float sat_thr;
+    float compr;
+    float chromaCompressScale;
+
+    float focusDist;
+
+    // Limit
+    mat3 LIMIT_RGB_TO_XYZ;
+    mat3 LIMIT_XYZ_TO_RGB;
+    vec3 XYZ_w_limit;
+
+    float lowerHullGamma;
+};
+
+float WrapTo360(float hue)
+{
+    // GLSL mod() already returns a value with the sign of the divisor, so unlike
+    // HLSL fmod() no negative wrap fix-up is required.
+    return mod(hue, 360.0);
+}
+
+int HuePositionInUniformTable(float hue, int table_size)
+{
+    float wrapped_hue = WrapTo360(hue);
+    return int(wrapped_hue / 360.0 * float(table_size));
+}
+
+int NextPositionInTable(int entry, int table_size)
+{
+    return (entry + 1) % table_size;
+}
+
+float BaseHueForPosition(int i_lo, int table_size)
+{
+    return float(i_lo) * 360.0 / float(table_size);
+}
+
+// CAM Functions
+vec3 PostAdaptationNonLinearResponseCompressionForward(vec3 RGB, float F_L)
+{
+    vec3 F_L_RGB = spow(F_L * abs(RGB) / 100.0, 0.42);
+    vec3 RGB_c = (400.0 * copysign(1.0, RGB) * F_L_RGB) / (27.13 + F_L_RGB);
+
+    return RGB_c;
+}
+
+vec3 PostAdaptationNonLinearResponseCompressionInverse(vec3 RGB, float F_L)
+{
+    vec3 RGB_p = sign(RGB) * 100.0 / F_L * spow((27.13 * abs(RGB)) / (400.0 - abs(RGB)), 1.0 / 0.42);
+
+    return RGB_p;
+}
+
+vec3 XYZToHellwig2022JMh(vec3 XYZ, vec3 XYZ_w)
+{
+    float Y_w = XYZ_w[1];
+
+    // Step 0 - Converting CIE XYZ tristimulus values to sharpened RGB values
+    vec3 RGB_w = mul(XYZToCAM16Mat, XYZ_w);
+
+    // Ignore degree of adaptation.
+    float D = 1.0;
+
+    // Viewing condition dependent parameters
+    float k = 1.0 / (5.0 * L_A + 1.0);
+    float k4 = pow(k, 4.0);
+    float F_L = 0.2 * k4 * (5.0 * L_A) + 0.1 * pow((1.0 - k4), 2.0) * spow(5.0 * L_A, 1.0 / 3.0);
+    float n = Y_b / Y_w;
+    float z = 1.48 + sqrt(n);
+
+    vec3 D_RGB = D * Y_w / RGB_w + 1.0 - D;
+
+    vec3 RGB_wc = D_RGB * RGB_w;
+
+    vec3 RGB_aw = PostAdaptationNonLinearResponseCompressionForward(RGB_wc, F_L);
+    float A_w = ra * RGB_aw[0] + RGB_aw[1] + ba * RGB_aw[2];
+
+    // Step 1 - Converting CIE XYZ tristimulus values to sharpened RGB values
+    vec3 RGB = mul(XYZToCAM16Mat, XYZ);
+
+    // Step 2
+    vec3 RGB_c = D_RGB * RGB;
+
+    // Step 3 - apply  forward post-adaptation non-linear response compression
+    vec3 RGB_a = PostAdaptationNonLinearResponseCompressionForward(RGB_c, F_L);
+
+    // Step 4 - Converting to preliminary cartesian  coordinates
+    float a = RGB_a[0] - 12.0 * RGB_a[1] / 11.0 + RGB_a[2] / 11.0;
+    float b = (RGB_a[0] + RGB_a[1] - 2.0 * RGB_a[2]) / 9.0;
+
+    // Computing the hue angle math h
+    float hr = atan2(b, a);
+    float h = WrapTo360(radians_to_degrees(hr));
+
+    // Step 6 - Computing achromatic responses for the stimulus
+    float A = ra * RGB_a[0] + RGB_a[1] + ba * RGB_a[2];
+
+    // Step 7 - Computing the correlate of lightness, J
+    float J = 100.0 * pow(A / A_w, surround[1] * z);
+
+    // Step 9 - Computing the correlate of colourfulness, M
+    float M = (J == 0.0) ? 0.0 : 43.0 * surround[2] * sqrt(a * a + b * b);
+
+    return vec3(J, M, h);
+}
+
+vec3 Hellwig2022JMhToXYZ(vec3 JMh, vec3 XYZ_w)
+{
+    float J = JMh[0];
+    float M = JMh[1];
+    float h = JMh[2];
+
+    float Y_w = XYZ_w[1];
+
+    // Step 0 - Converting CIE XYZ tristimulus values to sharpened RGB values.
+    vec3 RGB_w = mul(XYZToCAM16Mat, XYZ_w);
+
+    // Ignore degree of adaptation.
+    float D = 1.0;
+
+    // Viewing condition dependent parameters
+    float k = 1.0 / (5.0 * L_A + 1.0);
+    float k4 = pow(k, 4.0);
+    float F_L = 0.2 * k4 * (5.0 * L_A) + 0.1 * pow((1.0 - k4), 2.0) * spow(5.0 * L_A, 1.0 / 3.0);
+    float n = sdiv(Y_b, Y_w);
+    float z = 1.48 + sqrt(n);
+
+    vec3 D_RGB = D * Y_w / RGB_w + 1.0 - D;
+
+    vec3 RGB_wc = D_RGB * RGB_w;
+
+    vec3 RGB_aw = PostAdaptationNonLinearResponseCompressionForward(RGB_wc, F_L);
+
+    float A_w = ra * RGB_aw[0] + RGB_aw[1] + ba * RGB_aw[2];
+
+    float hr = degrees_to_radians(h);
+
+    // No Helmholtz-Kohlrausch effect
+
+    // Computing achromatic respons A for the stimulus
+    float A = A_w * spow(J / 100.0, 1.0 / (surround[1] * z));
+
+    // Computing P_p_1 to P_p_2
+    float P_p_1 = 43.0 * surround[2];
+    float P_p_2 = A;
+
+    // Step 3 - Computing opponent colour dimensions a and b
+    float gamma = M / P_p_1;
+    float a = gamma * cos(hr);
+    float b = gamma * sin(hr);
+
+    // Step 4 - Applying post-adaptation non-linear response compression matrix
+    vec3 camVec = vec3(P_p_2, a, b);
+    vec3 RGB_a = (1.0 / 1403.0) * mul(panlrcm, camVec);
+
+    // Step 5 - Applying the inverse post-adaptation non-linear respnose compression
+    vec3 RGB_c = PostAdaptationNonLinearResponseCompressionInverse(RGB_a, F_L);
+
+    // Step 6
+    vec3 RGB = RGB_c / D_RGB;
+
+    // Step 7
+    vec3 XYZ = mul(CAM16ToXYZMat, RGB);
+
+    return XYZ;
+}
+
+float HellwigJToY(float J)
+{
+    // Viewing conditions dependent parameters (could be pre-calculated)
+    float k = 1.0 / (5. * L_A + 1.);
+    float k4 = k * k * k * k;
+    float F_L = 0.2 * k4 * (5. * L_A) + 0.1 * pow((1. - k4), 2.) * pow(5. * L_A, 1. / 3.);
+    float n = Y_b / 100.;
+    float z = 1.48 + sqrt(n);
+    float F_L_W = pow(F_L, 0.42);
+    float A_w = (400. * F_L_W) / (27.13 + F_L_W);
+
+    float A = A_w * pow(abs(J) / 100., 1. / (surround[1] * z));
+
+    return sign(J) * 100. / F_L * pow((27.13 * A) / (400.0 - A), 1. / 0.42);
+}
+
+float YToHellwigJ(float Y)
+{
+    // Viewing conditions dependent parameters (could be pre-calculated)
+    float k = 1.0 / (5. * L_A + 1.);
+    float k4 = k * k * k * k;
+    float F_L = 0.2 * k4 * (5. * L_A) + 0.1 * pow((1. - k4), 2.) * pow(5. * L_A, 1. / 3.);
+    float n = Y_b / 100.;
+    float z = 1.48 + sqrt(n);
+    float F_L_W = pow(F_L, 0.42);
+    float A_w = (400. * F_L_W) / (27.13 + F_L_W);
+
+    float F_L_Y = pow(F_L * abs(Y) / 100., 0.42);
+
+    return sign(Y) * 100. * pow(((400. * F_L_Y) / (27.13 + F_L_Y)) / A_w, surround[1] * z);
+}
+
+vec3 ClampAP1(vec3 AP1, float peakLuminance)
+{
+    float upperClampLimit = 8.0 * (128.0 + 768.0 * (log(peakLuminance / 100.0) / log(10000.0 / 100.0)));
+
+    vec3 ap1_clamped = clamp(AP1, 0.0, upperClampLimit);
+    vec3 XYZ_clamped = mul(AP1ToXYZMat, ap1_clamped);
+
+    return XYZ_clamped;
+}
+
+vec3 ACESToJMh(vec3 aces, float peakLuminance)
+{
+    // AP0 to AP1
+    vec3 AP1 = mul(AP0ToAP1Mat, aces);
+
+    // Clamp to half float range
+    vec3 XYZ = ClampAP1(AP1, peakLuminance);
+
+    // XYZ to JMh
+    vec3 RGB_w = vec3(referenceLuminance);
+    vec3 XYZ_w = mul(AP0ToXYZMat, RGB_w);
+
+    vec3 XYZluminance = referenceLuminance * XYZ;
+    vec3 JMh = XYZToHellwig2022JMh(XYZluminance, XYZ_w);
+
+    return JMh;
+}
+
+ODTParams InitODTParams(
+    float peakLuminance,
+    mat3 LIMIT_RGB_TO_XYZ,
+    mat3 LIMIT_XYZ_TO_RGB
+)
+{
+    TSParams TSPARAMS = InitTSParams(peakLuminance);
+
+    float limitJmax = YToHellwigJ(peakLuminance);
+    float midJ = YToHellwigJ(TSPARAMS.c_t * 100.0);
+
+    // Chroma compress presets
+    const float chroma_compress = 2.4;
+    const float chroma_compress_fact = 3.3;
+    const float chroma_expand = 1.3;
+    const float chroma_expand_fact = 0.69;
+    const float chroma_expand_thr = 0.5;
+
+    // Calculated chroma compress variables
+    float log_peak = log10(TSPARAMS.n / TSPARAMS.n_r);
+    float compr = chroma_compress + (chroma_compress * chroma_compress_fact) * log_peak;
+    float sat = max(0.2, chroma_expand - (chroma_expand * chroma_expand_fact) * log_peak);
+    float sat_thr = chroma_expand_thr / TSPARAMS.n;
+    float chromaCompressScale = pow(0.03379 * TSPARAMS.n, 0.30596) - 0.45135;
+
+    float model_gamma = 1.0 / (surround[1] * (1.48 + sqrt(Y_b / L_A)));
+
+    float focusDist = focusDistance +
+                      focusDistance * focusDistanceScaling * log_peak;
+
+    const vec3 RGB_w = vec3(100.0, 100.0, 100.0);
+
+    float lowerHullGamma = 1.14 + 0.07 * log_peak;
+
+    // Limiting Primaries
+    vec3 XYZ_w_limit = mul(LIMIT_RGB_TO_XYZ, RGB_w);
+
+    // GLSL has no aggregate initialisation, so the struct is filled by name.
+    ODTParams p;
+    p.peakLuminance = peakLuminance;
+
+    // Tonescale
+    p.n_r = TSPARAMS.n_r; // normalized white in nits (what 1.0 should be)
+    p.g = TSPARAMS.g;     // surround / contrast
+    p.t_1 = TSPARAMS.t_1;
+    p.c_t = TSPARAMS.c_t;
+    p.s_2 = TSPARAMS.s_2;
+    p.u_2 = TSPARAMS.u_2;
+    p.m_2 = TSPARAMS.m_2;
+
+    // Chroma Compression
+    p.limitJmax = limitJmax;
+    p.midJ = midJ;
+    p.model_gamma = model_gamma;
+    p.sat = sat;
+    p.sat_thr = sat_thr;
+    p.compr = compr;
+    p.chromaCompressScale = chromaCompressScale;
+
+    p.focusDist = focusDist;
+
+    // Limit
+    p.LIMIT_RGB_TO_XYZ = LIMIT_RGB_TO_XYZ;
+    p.LIMIT_XYZ_TO_RGB = LIMIT_XYZ_TO_RGB;
+    p.XYZ_w_limit = XYZ_w_limit;
+
+    p.lowerHullGamma = lowerHullGamma;
+
+    return p;
+}
+
+// Chroma compression
+//
+// Compresses colors inside the gamut with the aim for colorfulness to have an
+// appropriate rate of change from display black to display white, and from
+// achromatic outward to purer colors.
+//
+float ChromaCompressionNorm(float h,
+                            ODTParams PARAMS)
+{
+
+    float hr = degrees_to_radians(h);
+
+    float a = cos(hr);
+    float b = sin(hr);
+    float cos_hr2 = a * a - b * b;
+    float sin_hr2 = 2.0 * a * b;
+    float cos_hr3 = 4.0 * a * a * a - 3.0 * a;
+    float sin_hr3 = 3.0 * b - 4.0 * b * b * b;
+
+    float M = 11.34072 * a +
+              16.46899 * cos_hr2 +
+              7.88380 * cos_hr3 +
+              14.66441 * b +
+              -6.37224 * sin_hr2 +
+              9.19364 * sin_hr3 +
+              77.12896;
+
+    return M * PARAMS.chromaCompressScale;
+}
+
+// A "toe" function that remaps the given value x between 0 and limit.
+// The k1 and k2 parameters change the size and shape of the toe.
+// https://www.desmos.com/calculator/6vplvw14ti
+float ToeFwd(float x,
+          float limit,
+          float k1_in,
+          float k2_in)
+{
+    if (x > limit)
+        return x;
+
+    float k2 = max(k2_in, 0.001);
+    float k1 = sqrt(k1_in * k1_in + k2 * k2);
+    float k3 = (limit + k1) / (limit + k2);
+    float minus_b = k3 * x - k1;
+    float minus_c = k2 * k3 * x;
+
+    return 0.5 * (minus_b + sqrt(minus_b * minus_b + 4. * minus_c));
+}
+
+float ReachMFromTable(float h)
+{
+    // The table is padded: entry 0 and entry 361 duplicate the wrapped hues,
+    // so the nominal samples live in [baseIndex, baseIndex + tableSize] and the
+    // interpolation never needs a modulo.
+    float wrapped = WrapTo360(h);
+
+    int base = HuePositionInUniformTable(wrapped, tableSize);
+    float t = wrapped - float(base);
+
+    int i_lo = base + baseIndex;
+    int i_hi = i_lo + 1;
+
+    return lerp(texelFetch(uReachTable, ivec2(i_lo, 0), 0).r,
+                texelFetch(uReachTable, ivec2(i_hi, 0), 0).r, t);
+}
+
+// In-gamut chroma compression
+//
+// Compresses colors inside the gamut with the aim for colorfulness to have an
+// appropriate rate of change from display black to display white, and from
+// achromatic outward to purer colors.
+float ChromaCompression(vec3 JMh, float orignalJ, ODTParams PARAMS)
+{
+    float J = JMh[0];
+    float M = JMh[1];
+    float h = JMh[2];
+
+    if (M == 0.0)
+    {
+        return M;
+    }
+
+    float nJ = J / PARAMS.limitJmax;
+    float snJ = max(0., 1. - nJ);
+    float Mnorm = ChromaCompressionNorm(h, PARAMS);
+    float limit = pow(nJ, PARAMS.model_gamma) * ReachMFromTable(h) / Mnorm;
+
+    float toe_limit = limit - 0.001;
+    float toe_snJ_sat = snJ * PARAMS.sat;
+    float toe_sqrt_nJ_sat_thr = sqrt(nJ * nJ + PARAMS.sat_thr);
+    float toe_nJ_compr = nJ * PARAMS.compr;
+
+    // Rescaling of M with the tonescaled J to get the M to the same range as
+    // J after the tonescale.  The rescaling uses the Hellwig2022 model gamma to
+    // keep the M/J ratio correct (keeping the chromaticities constant).
+    M = M * pow(J / orignalJ, PARAMS.model_gamma);
+
+    // Normalize M with the rendering space cusp M
+    M = M / Mnorm;
+
+    // Expand the colorfulness by running the toe function in reverse.  The goal is to
+    // expand less saturated colors less and more saturated colors more.  The expansion
+    // increases saturation in the shadows and mid-tones but not in the highlights.
+    // The 0.001 offset starts the expansions slightly above zero.  The sat_thr makes
+    // the toe less aggressive near black to reduce the expansion of noise.
+    M = limit - ToeFwd(limit - M,
+                    toe_limit,
+                    toe_snJ_sat,
+                    toe_sqrt_nJ_sat_thr);
+
+    // Compress the colorfulness.  The goal is to compress less saturated colors more and
+    // more saturated colors less, especially in the highlights.  This step creates the
+    // saturation roll-off in the highlights, but attemps to preserve pure colors.  This
+    // mostly affects highlights and mid-tones, and does not compress shadows.
+    M = ToeFwd(M,
+            limit,
+            toe_nJ_compr,
+            snJ);
+
+    // Denormalize
+    M = M * Mnorm;
+
+    return M;
+}
+
+float CompressionFunction(float v,
+                          float thr,
+                          float lim)
+{
+    float s = (lim - thr) * (1.0 - thr) / (lim - 1.0);
+    float nd = (v - thr) / s;
+
+    float vCompressed;
+
+    if (v < thr || lim <= 1.0001)
+    {
+        vCompressed = v;
+    }
+    else
+    {
+        vCompressed = thr + s * nd / (1.0 + nd);
+    }
+
+    return vCompressed;
+}
+
+int Midpoint(int low, int high)
+{
+    return (low + high) / 2;
+}
+
+vec2 CuspFromTable(float h)
+{
+    vec3 lo;
+    vec3 hi;
+
+    int low_i = 0;
+    int high_i = baseIndex + tableSize; // allowed as we have an extra entry in the table
+    int i = HuePositionInUniformTable(h, tableSize) + baseIndex;
+
+    while (low_i + 1 < high_i)
+    {
+        if (h > texelFetch(uGamutTable, ivec2(2, i), 0).r)
+        {
+            low_i = i;
+        }
+        else
+        {
+            high_i = i;
+        }
+        i = Midpoint(low_i, high_i);
+    }
+    lo = vec3(texelFetch(uGamutTable, ivec2(0, high_i - 1), 0).r,
+              texelFetch(uGamutTable, ivec2(1, high_i - 1), 0).r,
+              texelFetch(uGamutTable, ivec2(2, high_i - 1), 0).r);
+    hi = vec3(texelFetch(uGamutTable, ivec2(0, high_i), 0).r,
+              texelFetch(uGamutTable, ivec2(1, high_i), 0).r,
+              texelFetch(uGamutTable, ivec2(2, high_i), 0).r);
+
+    float t = (h - lo[2]) / (hi[2] - lo[2]);
+    float cuspJ = lerp(lo[0], hi[0], t);
+    float cuspM = lerp(lo[1], hi[1], t);
+
+    return vec2(cuspJ, cuspM);
+}
+
+
+vec3 TonemapAndCompressForward(vec3 inputJMh, ODTParams PARAMS)
+{
+    vec3 outputJMh;
+
+    float linear = HellwigJToY(inputJMh[0]) / referenceLuminance;
+
+    TSParams TSPARAMS = InitTSParams(PARAMS.peakLuminance);
+    float luminanceTS = TonescaleForward(linear, TSPARAMS);
+
+    float tonemappedJ = YToHellwigJ(luminanceTS);
+
+    vec3 tonemappedJMh = vec3(tonemappedJ, inputJMh[1], inputJMh[2]);
+
+    outputJMh = tonemappedJMh;
+    outputJMh[1] = ChromaCompression(outputJMh, inputJMh[0], PARAMS);
+
+    return outputJMh;
+}
+
+vec3 JMhToOutputXYZ(vec3 JMh,
+                    ODTParams PARAMS)
+{
+    vec3 XYZluminance = Hellwig2022JMhToXYZ(JMh, PARAMS.XYZ_w_limit);
+
+    vec3 XYZ = (1.0 / referenceLuminance) * XYZluminance;
+
+    return XYZ;
+}
+
+float HueDependentUpperHullGamma(float h)
+{
+    int gammaWidth = textureSize(uGammaTable, 0).x;
+
+    int i_lo = HuePositionInUniformTable(h, tableSize) + baseIndex;
+    int i_hi = NextPositionInTable(i_lo, gammaWidth);
+
+    float base_hue = BaseHueForPosition(i_lo - baseIndex, tableSize);
+
+    float t = WrapTo360(h) - base_hue;
+
+    return lerp(texelFetch(uGammaTable, ivec2(i_lo, 0), 0).r,
+                texelFetch(uGammaTable, ivec2(i_hi, 0), 0).r, t);
+}
+
+float GetFocusGain(float J,
+                   float cuspJ,
+                   float limitJmax)
+{
+
+    float thr = lerp(cuspJ, limitJmax, focusGainBlend);
+    if (J > thr)
+    {
+        // Approximate inverse required above threshold
+        float gain = (limitJmax - thr) / max(0.0001, limitJmax - J);
+        return pow(log10(gain), 1. / focusAdjustGain) + 1.;
+    }
+    else
+    {
+        // Analytic inverse possible below cusp
+        return 1.;
+    }
+}
+
+float SolveJIntersect(float J,
+                        float M,
+                        float focusJ,
+                        float maxJ,
+                        float slope_gain)
+{
+    float a = M / (focusJ * slope_gain);
+    float b = 0.0;
+    float c = 0.0;
+    float intersectJ = 0.0;
+
+    if (J < focusJ)
+    {
+        b = 1.0 - M / slope_gain;
+    }
+    else
+    {
+        b = -(1.0 + M / slope_gain + maxJ * M / (focusJ * slope_gain));
+    }
+
+    if (J < focusJ)
+    {
+        c = -J;
+    }
+    else
+    {
+        c = maxJ * M / slope_gain + J;
+    }
+
+    float root = sqrt(b * b - 4.0 * a * c);
+
+    if (J < focusJ)
+    {
+        intersectJ = 2.0 * c / (-b - root);
+    }
+    else
+    {
+        intersectJ = 2.0 * c / (-b + root);
+    }
+
+    return intersectJ;
+}
+
+vec3 FindGamutBoundaryIntersection(vec3 JMh_s,
+                                   vec2 JM_cusp_in,
+                                   float J_focus,
+                                   float J_max,
+                                   float slope_gain,
+                                   float gamma_top,
+                                   float gamma_bottom)
+{
+    float slope = 0.0;
+
+    float s = max(0.000001, smoothCusps);
+    vec2 JM_cusp = JM_cusp_in;
+    JM_cusp[1] = JM_cusp_in[1] * (1.0 + smoothM * s); // M
+
+    float J_intersect_source = SolveJIntersect(JMh_s[0],
+                                                 JMh_s[1],
+                                                 J_focus,
+                                                 J_max,
+                                                 slope_gain);
+    float J_intersect_cusp = SolveJIntersect(JM_cusp[0],
+                                               JM_cusp[1],
+                                               J_focus,
+                                               J_max,
+                                               slope_gain);
+
+    if (J_intersect_source < J_focus)
+    {
+        slope = J_intersect_source * (J_intersect_source - J_focus) / (J_focus * slope_gain);
+    }
+    else
+    {
+        slope = (J_max - J_intersect_source) * (J_intersect_source - J_focus) / (J_focus * slope_gain);
+    }
+
+    float M_boundary_lower = J_intersect_cusp * pow(J_intersect_source / J_intersect_cusp, 1. / gamma_bottom) / (JM_cusp[0] / JM_cusp[1] - slope);
+
+    float M_boundary_upper = JM_cusp[1] * (J_max - J_intersect_cusp) * pow((J_max - J_intersect_source) / (J_max - J_intersect_cusp), 1. / gamma_top) / (slope * JM_cusp[1] + J_max - JM_cusp[0]);
+
+    float M_boundary = JM_cusp[1] * smin(M_boundary_lower / JM_cusp[1], M_boundary_upper / JM_cusp[1], s);
+
+    float J_boundary = J_intersect_source + slope * M_boundary;
+
+    return vec3(J_boundary, M_boundary, J_intersect_source);
+}
+
+vec3 GetReachBoundary(float J,
+                      float M,
+                      float h,
+                      ODTParams PARAMS,
+                      vec2 JMcusp,
+                      float focusJ)
+{
+    float limitJmax = PARAMS.limitJmax;
+    float midJ = PARAMS.midJ;
+    float model_gamma = PARAMS.model_gamma;
+    float focusDist = PARAMS.focusDist;
+
+    float reachMaxM = ReachMFromTable(h);
+
+    float slope_gain = limitJmax * focusDist * GetFocusGain(J, JMcusp[0], limitJmax);
+
+    float intersectJ = SolveJIntersect(J, M, focusJ, limitJmax, slope_gain);
+    float slope;
+    if (intersectJ < focusJ)
+    {
+        slope = intersectJ * (intersectJ - focusJ) / (focusJ * slope_gain);
+    }
+    else
+    {
+        slope = (limitJmax - intersectJ) * (intersectJ - focusJ) / (focusJ * slope_gain);
+    }
+    float boundary = limitJmax * pow(intersectJ / limitJmax, model_gamma) * reachMaxM / (limitJmax - slope * reachMaxM);
+    return vec3(J, boundary, h);
+}
+
+vec3 CompressGamut(vec3 JMh, ODTParams PARAMS, float Jx)
+{
+    float limitJmax = PARAMS.limitJmax;
+    float midJ = PARAMS.midJ;
+    float focusDist = PARAMS.focusDist;
+    float model_gamma = PARAMS.model_gamma;
+
+    vec2 project_from = vec2(JMh[0], JMh[1]);
+    vec2 JMcusp = CuspFromTable(JMh[2]);
+
+    if (JMh[1] < 0.0001 || JMh[0] > limitJmax)
+    {
+        return vec3(JMh[0], 0.0, JMh[2]);
+    }
+
+    // Calculate where the out of gamut color is projected to
+    float focusJ = lerp(JMcusp[0], midJ, min(1.0, cuspMidBlend - (JMcusp[0] / limitJmax)));
+
+    float slope_gain = limitJmax * focusDist * GetFocusGain(Jx, JMcusp[0], limitJmax);
+
+    // Find gamut intersection
+    float gamma_top = HueDependentUpperHullGamma(JMh[2]);
+    float gamma_bottom = PARAMS.lowerHullGamma;
+
+    vec3 boundaryReturn = FindGamutBoundaryIntersection(JMh,
+                                                        JMcusp,
+                                                        focusJ,
+                                                        limitJmax,
+                                                        slope_gain,
+                                                        gamma_top,
+                                                        gamma_bottom);
+
+    vec2 JMboundary = vec2(boundaryReturn[0], boundaryReturn[1]);
+    vec2 project_to = vec2(boundaryReturn[2], 0.0);
+
+    // Calculate AP1 reach boundary
+    vec3 reachBoundary = GetReachBoundary(JMboundary[0],
+                                          JMboundary[1],
+                                          JMh[2],
+                                          PARAMS,
+                                          JMcusp,
+                                          focusJ);
+
+    float difference = max(1.0001, reachBoundary[1] / JMboundary[1]);
+    float threshold = max(compressionThreshold, 1.0 / difference);
+
+    // Compress the out of gamut color along the projection line
+    float v = project_from[1] / JMboundary[1];
+
+    v = CompressionFunction(v,
+                            threshold,
+                            difference);
+
+    vec2 JMcompressed = project_to + v * (JMboundary - project_to);
+
+    return vec3(JMcompressed[0], JMcompressed[1], JMh[2]);
+}
+
+vec3 GamutCompressForward(vec3 JMh, ODTParams PARAMS)
+{
+    return CompressGamut(JMh, PARAMS, JMh[0]);
+}
+
+// Returns XYZ in units where the reference white is 1.0.
+vec3 OutputTransformFoward(vec3 aces, ODTParams PARAMS)
+{
+    vec3 JMh = ACESToJMh(aces, PARAMS.peakLuminance);
+
+    vec3 tonemappedJMh = TonemapAndCompressForward(JMh, PARAMS);
+
+    vec3 compressedJMh = GamutCompressForward(tonemappedJMh, PARAMS);
+
+    return JMhToOutputXYZ(compressedJMh, PARAMS);
+}
+
+#endif

@@ -1,0 +1,30 @@
+#ifndef CHROMATICS_COMMON_COMP
+#define CHROMATICS_COMMON_COMP
+
+const uint lutSideLength = 32u;
+const float lutInvSideLength = 1.0 / float(lutSideLength);
+const float lutSampleOffset = 0.5 * lutInvSideLength;
+
+const float linearColorRange = 14.0;
+const float linearColorGrey = 0.18;
+const float colorExposureGrey = 444.0;
+
+vec3 LogToLinearColor(vec3 logColor)
+{
+    return exp2((logColor - colorExposureGrey / 1023.0) * linearColorRange) * linearColorGrey;
+}
+
+vec3 LinearToLogColor(vec3 linearColor)
+{
+    return clamp(log2(linearColor) / linearColorRange
+                     - log2(linearColorGrey) / linearColorRange
+                     + colorExposureGrey / 1023.0,
+                 vec3(0.0), vec3(1.0));
+}
+
+vec3 LUTMapping(sampler3D colorLUT, vec3 srcColor)
+{
+    return texture(colorLUT, LinearToLogColor(srcColor) + lutSampleOffset).xyz;
+}
+
+#endif

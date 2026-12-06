@@ -128,6 +128,7 @@ namespace XrayEngine
         device = physicalDevice.createDevice(createInfo);
 
         graphicsQueue = device.getQueue(queueFamilyIndices.graphicsFamily.value(), 0);
+        computeQueue = device.getQueue(queueFamilyIndices.computeFamily.value(), 0);
         presentQueue = device.getQueue(queueFamilyIndices.presentFamily.value(), 0);
 
         depthImageFormat = FindSupportedFormat({vk::Format::eD32Sfloat, vk::Format::eD32SfloatS8Uint, vk::Format::eD24UnormS8Uint},
@@ -286,7 +287,7 @@ namespace XrayEngine
         constexpr uint32_t maxTextureCountPerMaterial = 16;
 
         std::vector<vk::DescriptorPoolSize> poolSizes;
-        poolSizes.resize(4);
+        poolSizes.resize(5);
 
         poolSizes[0].setType(vk::DescriptorType::eUniformBuffer)
             .setDescriptorCount(maxMaterialCount);
@@ -296,10 +297,12 @@ namespace XrayEngine
             .setDescriptorCount(maxMaterialCount * maxTextureCountPerMaterial);
         poolSizes[3].setType(vk::DescriptorType::eInputAttachment)
             .setDescriptorCount(8);
+        poolSizes[4].setType(vk::DescriptorType::eStorageImage)
+            .setDescriptorCount(4);
 
         vk::DescriptorPoolCreateInfo createInfo;
         createInfo.setPoolSizes(poolSizes)
-            .setMaxSets(2 + maxMaterialCount);
+            .setMaxSets(3 + maxMaterialCount);
 
         descriptorPool = device.createDescriptorPool(createInfo);
     }
@@ -525,6 +528,17 @@ namespace XrayEngine
         {
             // TODO:: FATAL ERROR
             throw std::runtime_error("Create graphics pipeline failed!");
+        }
+        return result.value;
+    }
+
+    vk::Pipeline VulkanRHI::CreateComputePipeline(const vk::ComputePipelineCreateInfo &createInfo)
+    {
+        vk::ResultValue<vk::Pipeline> result = device.createComputePipeline(nullptr, createInfo);
+        if (result.result != vk::Result::eSuccess)
+        {
+            // TODO:: FATAL ERROR
+            throw std::runtime_error("Create compute pipeline failed!");
         }
         return result.value;
     }
@@ -840,6 +854,11 @@ namespace XrayEngine
     void VulkanRHI::CommandDrawIndexed(const vk::CommandBuffer &commandBuffer, uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, uint32_t vertexOffset, uint32_t firstInstance)
     {
         commandBuffer.drawIndexed(indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
+    }
+
+    void VulkanRHI::CommandDispatch(const vk::CommandBuffer &commandBuffer, uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ)
+    {
+        commandBuffer.dispatch(groupCountX, groupCountY, groupCountZ);
     }
 
     void VulkanRHI::CommandCopyBuffer(const vk::CommandBuffer &commandBuffer, const vk::Buffer &srcBuffer, const vk::Buffer &dstBuffer, const vk::BufferCopy &region)

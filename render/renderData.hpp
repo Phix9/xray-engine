@@ -210,9 +210,21 @@ namespace XrayEngine
         StencilFaceState back;
     };
 
+    struct TextureAssetInfo
+    {
+        std::string path;
+        ColorSpace colorSpace{ColorSpace::eLinear};
+
+        bool operator==(const TextureAssetInfo &other) const
+        {
+            return path == other.path && colorSpace == other.colorSpace;
+        }
+    };
+
     struct TextureInfoData
     {
         std::string path;
+        ColorSpace colorSpace{ColorSpace::eLinear};
         uint32_t texCoord{0};
     };
 
@@ -327,4 +339,19 @@ namespace XrayEngine
 
         std::vector<uint32_t> children;
     };
+}
+
+namespace std {
+	template <>
+	struct hash<XrayEngine::TextureAssetInfo> {
+		size_t operator()(const XrayEngine::TextureAssetInfo& key) const noexcept {
+			size_t seed = std::hash<std::string>{}(key.path);
+			const size_t colorSpaceHash = std::hash<uint32_t>{}(static_cast<uint32_t>(key.colorSpace));
+
+			// boost-style hash_combine, keeps path and colorSpace both contributing
+			seed ^= colorSpaceHash + static_cast<size_t>(0x9e3779b97f4a7c15ULL) + (seed << 6) + (seed >> 2);
+
+			return seed;
+		}
+	};
 }

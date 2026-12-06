@@ -48,6 +48,12 @@ namespace XrayEngine
         renderResource = std::make_shared<RenderResource>();
         renderResource->Initialize(renderResourceInitInfo);
 
+        ComputePipelineInitInfo computePipelineInitInfo;
+        computePipelineInitInfo.vulkanRHI = vulkanRHI;
+        computePipelineInitInfo.renderResource = renderResource;
+        computePipeline = std::make_shared<ComputePipeline>();
+        computePipeline->Initialize(&computePipelineInitInfo);
+
         DeferredLightingPassInitInfo deferredLightingPassInitInfo;
         deferredLightingPassInitInfo.vulkanRHI = vulkanRHI;
         deferredLightingPassInitInfo.renderResource = renderResource;
@@ -65,6 +71,12 @@ namespace XrayEngine
         transparencyPassInitInfo.renderResource = renderResource;
         transparencyPass = std::make_shared<TransparencyPass>();
         transparencyPass->Initialize(&transparencyPassInitInfo);
+
+        ToneMappingPassInitInfo toneMappingPassInitInfo;
+        toneMappingPassInitInfo.vulkanRHI = vulkanRHI;
+        toneMappingPassInitInfo.renderResource = renderResource;
+        toneMappingPass = std::make_shared<ToneMappingPass>();
+        toneMappingPass->Initialize(&toneMappingPassInitInfo);
 
         EmptyPostProcessPassInitInfo emptyPostProcessPassInitInfo;
         emptyPostProcessPassInitInfo.vulkanRHI = vulkanRHI;
@@ -95,9 +107,12 @@ namespace XrayEngine
 
         renderResource->Quit();
 
+        computePipeline->Quit();
+
         deferredLightingPass->Quit();
         forwardLightingPass->Quit();
         transparencyPass->Quit();
+        toneMappingPass->Quit();
         emptyPostProcessPass->Quit();
 
         vulkanRHI->Quit();
@@ -111,10 +126,13 @@ namespace XrayEngine
         vulkanRHI->PrepareBeforeRender();
         renderResource->ResetRingBufferOffset();
 
+        computePipeline->Compute();
+
         deferredLightingPass->Draw();
         forwardLightingPass->Draw();
         transparencyPass->Draw();
-        emptyPostProcessPass->Draw();
+        toneMappingPass->Draw();
+        // emptyPostProcessPass->Draw();
 
         vulkanRHI->SubmitRendering();
     }

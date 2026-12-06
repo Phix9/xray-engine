@@ -24,7 +24,7 @@ namespace XrayEngine
     {
     public:
         static void LoadModel(std::string filePath, std::vector<MeshData> &meshDatas);
-        static void LoadMaterial(std::string filePath, MaterialData &materialData, std::unordered_map<std::string, TextureData> &textureDatas, std::unordered_map<std::string, ShaderModule> &shaderModules);
+        static void LoadMaterial(std::string filePath, MaterialData &materialData, std::unordered_map<TextureAssetInfo, TextureData> &textureDatas, std::unordered_map<std::string, ShaderModule> &shaderModules);
 
         private:        
         static int LoadAiMesh(const aiScene &scene, uint32_t index, std::vector<MeshData> &meshDatas, std::vector<BoundingBox> &meshBoundingBoxes);

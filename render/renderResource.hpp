@@ -30,12 +30,13 @@ namespace XrayEngine
 
     enum RenderPassType : uint8_t
     {
-        eRenderPassTypeUndefined = ePassUndefined,
-        eRenderPassTypeDeferredLighting = ePassDeferredLighting,
-        eRenderPassTypeForwardLighting = ePassForwardLighting,
-        eRenderPassTypeTransparency = ePassTransparency,
-        eRenderPassTypeEmptyPostProcess = ePassPostProcess,
-        eRenderPassTypeCount = ePassCount,
+        eRenderPassTypeUndefined,
+        eRenderPassTypeDeferredLighting,
+        eRenderPassTypeForwardLighting,
+        eRenderPassTypeTransparency,
+        eRenderPassTypeToneMapping,
+        eRenderPassTypeEmptyPostProcess,
+        eRenderPassTypeCount,
     };
 
     enum RenderPassAttachment : uint8_t
@@ -93,7 +94,7 @@ namespace XrayEngine
     {
         MaterialLayout& materialLayout;
 
-        std::vector<std::string> textureReferences;
+        std::vector<TextureAssetInfo> textureReferences;
         
         vk::Buffer materialUniformBuffer;
         vk::DeviceMemory materialUniformBufferMemory;
@@ -156,6 +157,12 @@ namespace XrayEngine
         std::vector<float> uniforms;
     };
 
+    struct ChromaticsResource
+    {
+        RHITexture colorLUT;
+        vk::Sampler colorLUTSampler;
+    };
+
     class RenderResource
     {
     public:
@@ -165,7 +172,7 @@ namespace XrayEngine
 
         std::vector<RHIMesh> meshPool;
         std::unordered_map<std::string, RHIMaterial> materialPool;
-        std::unordered_map<std::string, RHITexture> texturePool;
+        std::unordered_map<TextureAssetInfo, RHITexture> texturePool;
         std::unordered_map<std::string, MaterialLayout> materialLayouts;
         std::unordered_map<std::string, ShaderModule> shaderModules;
 
@@ -184,6 +191,8 @@ namespace XrayEngine
 
         vk::Sampler sampler;
 
+        ChromaticsResource chromaticsResource;
+
         Storage storage;
 
         MeshPerFrameStorageBufferObject meshPerFrameStorageBufferObject;
@@ -196,15 +205,16 @@ namespace XrayEngine
         void ResetRingBufferOffset();
         void UpdatePerFramebuffer(std::shared_ptr<RenderScene> renderScene, std::shared_ptr<RenderCamera> camera);
         void TransitionImageLayout(vk::Image image, vk::ImageLayout oldLayout, vk::ImageLayout newLayout);
-        
-        private:
-        void CreateStorageBuffer();
-        void CreateFrameBufferAttachments();
 
         RHIMesh CreateRHIMesh(const MeshData &meshData);
         RHITexture CreateRHITexture(const TextureData &textureData);
         RHIMaterial CreateRHIMaterial(const MaterialData &materialData);
-        
+
+    private:
+        void CreateStorageBuffer();
+        void CreateFrameBufferAttachments();
+        void CreateChromaticsResource();
+
         MaterialLayout CreateDeferredLightingMaterialLayout(const MaterialData& materialData);
         MaterialLayout CreateForwardLightingMaterialLayout(const MaterialData& materialData);
         MaterialLayout CreateTransparencyMaterialLayout(const MaterialData& materialData);

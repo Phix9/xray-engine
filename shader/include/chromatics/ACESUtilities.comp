@@ -1,0 +1,33 @@
+#ifndef ACES_UTILITIES_COMP
+#define ACES_UTILITIES_COMP
+
+vec3  mul(mat3 m, vec3 v) { return v * m; }
+vec2  mul(mat2 m, vec2 v) { return v * m; }
+float mul(vec3 a, vec3 b) { return dot(a, b); }
+
+float lerp(float a, float b, float t) { return mix(a, b, t); }
+vec2  lerp(vec2 a, vec2 b, float t)   { return mix(a, b, t); }
+vec3  lerp(vec3 a, vec3 b, float t)   { return mix(a, b, t); }
+
+float spow(float x, float y) { return sign(x) * pow(abs(x), y); }
+vec3  spow(vec3 x, float y)  { return sign(x) * pow(abs(x), vec3(y)); }
+
+float sdiv(float a, float b) { return b == 0.0 ? 0.0 : a / b; }
+
+float smin(float a, float b, float k)
+{
+    float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+    return lerp(b, a, h) - k * h * (1.0 - h);
+}
+
+float copysign(float mag, float sgn) { return abs(mag) * sign(sgn); }
+vec3  copysign(float mag, vec3 sgn)  { return abs(mag) * sign(sgn); }
+
+float atan2(float y, float x) { return atan(y, x); }
+
+float radians_to_degrees(float r) { return degrees(r); }
+float degrees_to_radians(float d) { return radians(d); }
+
+float log10(float x) { return log(x) * 0.4342944819; }
+
+#endif

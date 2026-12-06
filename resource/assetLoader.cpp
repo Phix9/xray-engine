@@ -25,7 +25,7 @@ namespace XrayEngine
         }
     }
 
-    void AssetLoader::LoadMaterial(std::string filePath, MaterialData &materialData, std::unordered_map<std::string, TextureData> &textureDatas, std::unordered_map<std::string, ShaderModule> &shaderModules)
+    void AssetLoader::LoadMaterial(std::string filePath, MaterialData &materialData, std::unordered_map<TextureAssetInfo, TextureData> &textureDatas, std::unordered_map<std::string, ShaderModule> &shaderModules)
     {
         std::ifstream file(filePath);
         if (!file.is_open())
@@ -147,9 +147,12 @@ namespace XrayEngine
 
                 TextureInfoData info;
                 info.path = directory + texture["value"]["path"].get<std::string>();
-                if (textureDatas.find(info.path) == textureDatas.end())
+                info.colorSpace = colorSpace;
+
+                const TextureAssetInfo textureAssetInfo{info.path, info.colorSpace};
+                if (textureDatas.find(textureAssetInfo) == textureDatas.end())
                 {
-                    textureDatas[info.path] = LoadTextureFile(info.path, colorSpace);
+                    textureDatas[textureAssetInfo] = LoadTextureFile(info.path, colorSpace);
                 }
 
                 materialData.setTexture(texture["name"].get<std::string>(), info, stage);

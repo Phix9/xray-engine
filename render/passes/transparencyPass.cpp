@@ -1,6 +1,6 @@
 #include "render/passes/transparencyPass.hpp"
 
-#include <transparency_composite_vert.hpp>
+#include <fullscreen_triangle_vert.hpp>
 #include <transparency_composite_frag.hpp>
 
 namespace XrayEngine
@@ -169,7 +169,7 @@ namespace XrayEngine
     {
         renderPipelines.resize(eRenderPipelineTypeCount);
 
-        vk::ShaderModule vertShader = vulkanRHI->CreateShaderModule(TRANSPARENCY_COMPOSITE_VERT);
+        vk::ShaderModule vertShader = vulkanRHI->CreateShaderModule(FULLSCREEN_TRIANGLE_VERT);
         vk::ShaderModule fragShader = vulkanRHI->CreateShaderModule(TRANSPARENCY_COMPOSITE_FRAG);
 
         // layout

@@ -1,11 +1,11 @@
-#include "render/passes/EmptyPostProcessPass.hpp"
+#include "render/passes/toneMappingPass.hpp"
 
-#include <empty_post_process_vert.hpp>
-#include <empty_post_process_frag.hpp>
+#include <fullscreen_triangle_vert.hpp>
+#include <toneMapping_frag.hpp>
 
 namespace XrayEngine
 {
-    void EmptyPostProcessPass::Initialize(const RenderPassInitInfo *initInfo)
+    void ToneMappingPass::Initialize(const RenderPassInitInfo *initInfo)
     {
         RenderPass::Initialize(initInfo);
         SetupDescriptorSetLayout();
@@ -15,17 +15,17 @@ namespace XrayEngine
         SetupDescriptorSet();
     }
 
-    void EmptyPostProcessPass::Quit()
+    void ToneMappingPass::Quit()
     {
         for (const vk::Framebuffer &framebuffer : swapchainFramebuffers)
         {
             vulkanRHI->DestroyFramebuffer(framebuffer);
         }
 
-        vulkanRHI->DestroyRenderPass(renderResource->renderPasses[eRenderPassTypeEmptyPostProcess]);
+        vulkanRHI->DestroyRenderPass(renderResource->renderPasses[eRenderPassTypeToneMapping]);
     }
 
-    void EmptyPostProcessPass::SetupRenderPass()
+    void ToneMappingPass::SetupRenderPass()
     {
         vk::AttachmentDescription colorAttachment;
         colorAttachment.setFormat(vulkanRHI->GetSwapchainInfo().format)
@@ -61,21 +61,21 @@ namespace XrayEngine
 
         vk::RenderPassCreateInfo createInfo;
         createInfo.setAttachments(attachmentDescriptions).setSubpasses(subpass);
-        renderResource->renderPasses[eRenderPassTypeEmptyPostProcess] = vulkanRHI->CreateRenderPass(createInfo);
+        renderResource->renderPasses[eRenderPassTypeToneMapping] = vulkanRHI->CreateRenderPass(createInfo);
     }
 
-    void EmptyPostProcessPass::SetupPipelines()
+    void ToneMappingPass::SetupPipelines()
     {
         renderPipelines.resize(eRenderPipelineTypeCount);
 
-        vk::ShaderModule vertShader = vulkanRHI->CreateShaderModule(EMPTY_POST_PROCESS_VERT);
-        vk::ShaderModule fragShader = vulkanRHI->CreateShaderModule(EMPTY_POST_PROCESS_FRAG);
+        vk::ShaderModule vertShader = vulkanRHI->CreateShaderModule(FULLSCREEN_TRIANGLE_VERT);
+        vk::ShaderModule fragShader = vulkanRHI->CreateShaderModule(TONEMAPPING_FRAG);
 
         // layout
         vk::PipelineLayoutCreateInfo layoutCreateInfo;
-        std::vector<vk::DescriptorSetLayout> pipelineDescriptorSetLayouts = {descriptorSetLayouts[eDescriptorSetLayoutEmptyPostProcess]};
+        std::vector<vk::DescriptorSetLayout> pipelineDescriptorSetLayouts = {descriptorSetLayouts[eDescriptorSetLayoutToneMapping]};
         layoutCreateInfo.setSetLayouts(pipelineDescriptorSetLayouts);
-        renderPipelines[eRenderPipelineTypeEmptyPostProcess].layout = vulkanRHI->CreatePipelineLayout(layoutCreateInfo);
+        renderPipelines[eRenderPipelineTypeToneMapping].layout = vulkanRHI->CreatePipelineLayout(layoutCreateInfo);
 
         // shader
         vk::PipelineShaderStageCreateInfo vertShaderStageCreateInfo;
@@ -148,17 +148,17 @@ namespace XrayEngine
             .setPColorBlendState(&colorBlendCreateInfo)
             .setPDepthStencilState(&depthStencilStateCreateInfo)
             .setPDynamicState(&dynamicStateCreateInfo)
-            .setRenderPass(renderResource->renderPasses[eRenderPassTypeEmptyPostProcess])
+            .setRenderPass(renderResource->renderPasses[eRenderPassTypeToneMapping])
             .setSubpass(0)
-            .setLayout(renderPipelines[eRenderPipelineTypeEmptyPostProcess].layout);
+            .setLayout(renderPipelines[eRenderPipelineTypeToneMapping].layout);
 
-        renderPipelines[eRenderPipelineTypeEmptyPostProcess].pipeline = vulkanRHI->CreateGraphicsPipeline(createInfo);
+        renderPipelines[eRenderPipelineTypeToneMapping].pipeline = vulkanRHI->CreateGraphicsPipeline(createInfo);
 
         vulkanRHI->DestroyShaderModule(vertShader);
         vulkanRHI->DestroyShaderModule(fragShader);
     }
 
-    void EmptyPostProcessPass::SetupSwapchainFramebuffers()
+    void ToneMappingPass::SetupSwapchainFramebuffers()
     {
         swapchainFramebuffers.resize(vulkanRHI->GetSwapchainImageViews().size());
 
@@ -171,40 +171,47 @@ namespace XrayEngine
             framebufferCreateInfo.setAttachments(framebufferAttachmentsImageViews)
                 .setWidth(vulkanRHI->GetSwapchainInfo().extent.width)
                 .setHeight(vulkanRHI->GetSwapchainInfo().extent.height)
-                .setRenderPass(renderResource->renderPasses[eRenderPassTypeEmptyPostProcess])
+                .setRenderPass(renderResource->renderPasses[eRenderPassTypeToneMapping])
                 .setLayers(1);
 
             swapchainFramebuffers[i] = vulkanRHI->CreateFramebuffer(framebufferCreateInfo);
         }
     }
 
-    void EmptyPostProcessPass::SetupDescriptorSetLayout()
+    void ToneMappingPass::SetupDescriptorSetLayout()
     {
         descriptorSetLayouts.resize(eDescriptorSetLayoutCount);
 
-        std::vector<vk::DescriptorSetLayoutBinding> emptyPostProcessBindings;
-        emptyPostProcessBindings.resize(1);
+        std::vector<vk::DescriptorSetLayoutBinding> toneMappingBindings;
+        toneMappingBindings.resize(2);
 
-        emptyPostProcessBindings[0].setBinding(0)
+        // 0 - the linear HDR scene colour
+        toneMappingBindings[0].setBinding(0)
+            .setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
+            .setDescriptorCount(1)
+            .setStageFlags(vk::ShaderStageFlagBits::eFragment);
+
+        // 1 - the baked 32^3 colour lookup table
+        toneMappingBindings[1].setBinding(1)
             .setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
             .setDescriptorCount(1)
             .setStageFlags(vk::ShaderStageFlagBits::eFragment);
 
         vk::DescriptorSetLayoutCreateInfo createInfo;
-        createInfo.setBindings(emptyPostProcessBindings);
+        createInfo.setBindings(toneMappingBindings);
 
-        descriptorSetLayouts[eDescriptorSetLayoutEmptyPostProcess] = vulkanRHI->CreateDescriptorSetLayout(createInfo);
+        descriptorSetLayouts[eDescriptorSetLayoutToneMapping] = vulkanRHI->CreateDescriptorSetLayout(createInfo);
     }
 
-    void EmptyPostProcessPass::SetupDescriptorSet()
+    void ToneMappingPass::SetupDescriptorSet()
     {
         descriptorSets.resize(eDescriptorSetLayoutCount);
 
         vk::DescriptorSetAllocateInfo allocateInfo;
         allocateInfo.setDescriptorPool(vulkanRHI->GetDescriptorPool())
             .setDescriptorSetCount(1)
-            .setSetLayouts(descriptorSetLayouts[eDescriptorSetLayoutEmptyPostProcess]);
-        descriptorSets[eDescriptorSetLayoutEmptyPostProcess] = vulkanRHI->AllocateDescriptorSets(allocateInfo);
+            .setSetLayouts(descriptorSetLayouts[eDescriptorSetLayoutToneMapping]);
+        descriptorSets[eDescriptorSetLayoutToneMapping] = vulkanRHI->AllocateDescriptorSets(allocateInfo);
 
         vk::DescriptorImageInfo imageInfo;
         imageInfo.setSampler(renderResource->sampler)
@@ -214,14 +221,26 @@ namespace XrayEngine
         vk::WriteDescriptorSet write;
         write.setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
             .setImageInfo(imageInfo)
-            .setDstSet(descriptorSets[eDescriptorSetLayoutEmptyPostProcess])
+            .setDstSet(descriptorSets[eDescriptorSetLayoutToneMapping])
             .setDstBinding(0)
             .setDescriptorCount(1);
 
-        vulkanRHI->UpdateDescriptorSets({write}, {});
+        vk::DescriptorImageInfo lutInfo;
+        lutInfo.setSampler(renderResource->chromaticsResource.colorLUTSampler)
+            .setImageView(renderResource->chromaticsResource.colorLUT.imageView)
+            .setImageLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
+
+        vk::WriteDescriptorSet lutWrite;
+        lutWrite.setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
+            .setImageInfo(lutInfo)
+            .setDstSet(descriptorSets[eDescriptorSetLayoutToneMapping])
+            .setDstBinding(1)
+            .setDescriptorCount(1);
+
+        vulkanRHI->UpdateDescriptorSets({write, lutWrite}, {});
     }
 
-    void EmptyPostProcessPass::Draw()
+    void ToneMappingPass::Draw()
     {
         vk::Rect2D renderArea;
         renderArea.setOffset({0, 0})
@@ -232,7 +251,7 @@ namespace XrayEngine
         clearValues[1].setDepthStencil({1.0f, 0});
 
         vk::RenderPassBeginInfo beginInfo;
-        beginInfo.setRenderPass(renderResource->renderPasses[eRenderPassTypeEmptyPostProcess])
+        beginInfo.setRenderPass(renderResource->renderPasses[eRenderPassTypeToneMapping])
             .setFramebuffer(swapchainFramebuffers[vulkanRHI->GetCurrentSwapchainImageIndex()])
             .setRenderArea(renderArea)
             .setClearValues(clearValues);
@@ -245,11 +264,11 @@ namespace XrayEngine
         vulkanRHI->CommandSetScissor(commandBuffer, 0, {vulkanRHI->GetSwapchainInfo().scissor});
 
         vulkanRHI->CommandBindPipeline(commandBuffer, vk::PipelineBindPoint::eGraphics,
-                                        renderPipelines[eRenderPipelineTypeEmptyPostProcess].pipeline);
+                                        renderPipelines[eRenderPipelineTypeToneMapping].pipeline);
 
         vulkanRHI->CommandBindDescriptorSet(commandBuffer, vk::PipelineBindPoint::eGraphics,
-                                            renderPipelines[eRenderPipelineTypeEmptyPostProcess].layout, 0,
-                                            {descriptorSets[eDescriptorSetLayoutEmptyPostProcess]},
+                                            renderPipelines[eRenderPipelineTypeToneMapping].layout, 0,
+                                            {descriptorSets[eDescriptorSetLayoutToneMapping]},
                                             {});
 
         vulkanRHI->CommandDraw(commandBuffer, 3, 1, 0, 0);

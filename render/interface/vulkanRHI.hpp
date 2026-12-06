@@ -43,10 +43,10 @@ namespace XrayEngine
         void Initialize(const VulkanRHIInitInfo& initInfo);
         void Quit();
 
-        vk::Pipeline CreateGraphicsPipelines(const vk::GraphicsPipelineCreateInfo &CreateInfo);
         vk::RenderPass CreateRenderPass(const vk::RenderPassCreateInfo &createInfo);
         vk::ShaderModule CreateShaderModule(const std::vector<unsigned char> &shaderCode);
         vk::Pipeline CreateGraphicsPipeline(const vk::GraphicsPipelineCreateInfo &createInfo);
+        vk::Pipeline CreateComputePipeline(const vk::ComputePipelineCreateInfo &createInfo);
         vk::PipelineLayout CreatePipelineLayout(const vk::PipelineLayoutCreateInfo &createInfo);
         vk::Framebuffer CreateFramebuffer(const vk::FramebufferCreateInfo &createInfo);
         vk::Buffer CreateBuffer(const vk::BufferCreateInfo &createInfo, vk::MemoryPropertyFlags propertyFlags, vk::DeviceMemory &deviceMemory);
@@ -82,9 +82,10 @@ namespace XrayEngine
         void CommandSetScissor(const vk::CommandBuffer &commandBuffer, uint32_t firstScissor, const std::vector<vk::Rect2D> &scissors);
         void CommandBeginRenderPass(const vk::CommandBuffer &commandBuffer, const vk::RenderPassBeginInfo &beginInfo, vk::SubpassContents subpassContents);
         void CommandEndRenderPass(const vk::CommandBuffer &commandBuffer);
-        void CommandNextSubpass(const vk::CommandBuffer &commandbuffer, vk::SubpassContents contents);
+        void CommandNextSubpass(const vk::CommandBuffer &commandBuffer, vk::SubpassContents contents);
         void CommandDraw(const vk::CommandBuffer &commandBuffer, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
         void CommandDrawIndexed(const vk::CommandBuffer &commandBuffer, uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, uint32_t vertexOffset, uint32_t firstInstance);
+        void CommandDispatch(const vk::CommandBuffer &commandBuffer, uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ);
         void CommandCopyBuffer(const vk::CommandBuffer &commandBuffer, const vk::Buffer &srcBuffer, const vk::Buffer &dstBuffer, const vk::BufferCopy &region);
         void CommandCopyBufferToImage(const vk::CommandBuffer &commandBuffer, const vk::Buffer &srcBuffer, const vk::Image &dstImage, vk::ImageLayout dstImageLayout, const vk::BufferImageCopy &region);
         void CommandPipelineBarrier(const vk::CommandBuffer &commandBuffer, vk::PipelineStageFlags srcStageMask, vk::PipelineStageFlags dstStageMask, vk::DependencyFlags dependencyFlags,  const std::vector<vk::MemoryBarrier> &memoryBarriers, const std::vector<vk::BufferMemoryBarrier> &bufferMemoryBarriers,  const std::vector<vk::ImageMemoryBarrier> &imageMemoryBarriers);
@@ -100,7 +101,7 @@ namespace XrayEngine
         void DestroySampler(const vk::Sampler &sampler);
         void DestroyDescriptorSetLayout(const vk::DescriptorSetLayout &descriptorSetLayout);
 
-        private:
+    private:
         static const uint8_t maxFramesInFlight = 3;
         uint8_t currentFrame = 0;   
         uint32_t currentSwapchainImageIndex;
@@ -109,6 +110,7 @@ namespace XrayEngine
         vk::PhysicalDevice physicalDevice;
         vk::Device device;
         vk::Queue graphicsQueue;
+        vk::Queue computeQueue;
         vk::Queue presentQueue;
         vk::SurfaceKHR surface;
         vk::SwapchainKHR swapchain;

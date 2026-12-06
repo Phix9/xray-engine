@@ -2,7 +2,7 @@
 
 #include <mesh_vert.hpp>
 #include <mesh_gbuffer_frag.hpp>
-#include <deferred_lighting_vert.hpp>
+#include <fullscreen_triangle_vert.hpp>
 #include <deferred_lighting_frag.hpp>
 
 namespace XrayEngine
@@ -278,7 +278,7 @@ namespace XrayEngine
 
         // deferred lighting
         {
-            vk::ShaderModule vertShader = vulkanRHI->CreateShaderModule(DEFERRED_LIGHTING_VERT);
+            vk::ShaderModule vertShader = vulkanRHI->CreateShaderModule(FULLSCREEN_TRIANGLE_VERT);
             vk::ShaderModule fragShader = vulkanRHI->CreateShaderModule(DEFERRED_LIGHTING_FRAG);
 
             // layout
