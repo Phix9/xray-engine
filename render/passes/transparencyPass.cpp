@@ -12,7 +12,7 @@ namespace XrayEngine
         SetupDescriptorSetLayout();
         SetupRenderPass();
         SetupPipelines();
-        SetupSwapchainFramebuffers();
+        SetupFramebuffer();
         SetupDescriptorSet();
     }
 
@@ -39,10 +39,7 @@ namespace XrayEngine
             }
         }
 
-        for (const vk::Framebuffer &framebuffer : swapchainFramebuffers)
-        {
-            vulkanRHI->DestroyFramebuffer(framebuffer);
-        }
+        vulkanRHI->DestroyFramebuffer(framebuffer);
 
         vulkanRHI->DestroyRenderPass(renderResource->renderPasses[eRenderPassTypeTransparency]);
     }
@@ -73,7 +70,7 @@ namespace XrayEngine
             .setStencilStoreOp(vk::AttachmentStoreOp::eDontCare);
 
         vk::AttachmentDescription &colorAttachmentDescription = attachmentDescriptions[eTransparencyAttachmentColor];
-        colorAttachmentDescription.setFormat(renderResource->framebufferAttachments[eRenderPassAttachmentColor].format)
+        colorAttachmentDescription.setFormat(renderResource->framebufferAttachments[eRenderPassAttachmentColorOdd].format)
             .setSamples(vk::SampleCountFlagBits::e1)
             .setInitialLayout(vk::ImageLayout::eColorAttachmentOptimal)
             .setFinalLayout(vk::ImageLayout::eShaderReadOnlyOptimal)
@@ -280,26 +277,21 @@ namespace XrayEngine
         descriptorSetLayouts[eDescriptorSetLayoutComposite] = vulkanRHI->CreateDescriptorSetLayout(createInfo);
     }
 
-    void TransparencyPass::SetupSwapchainFramebuffers()
+    void TransparencyPass::SetupFramebuffer()
     {
-        swapchainFramebuffers.resize(vulkanRHI->GetSwapchainImageViews().size());
+        std::vector<vk::ImageView> framebufferAttachmentsImageViews{renderResource->framebufferAttachments[eRenderPassAttachmentTransparencyAccum].imageView,
+                                                                    renderResource->framebufferAttachments[eRenderPassAttachmentTransparencyRevealage].imageView,
+                                                                    renderResource->framebufferAttachments[eRenderPassAttachmentColorOdd].imageView,
+                                                                    vulkanRHI->GetDepthImageInfo().imageView};
 
-        for (size_t i = 0; i < swapchainFramebuffers.size(); i++)
-        {
-            std::vector<vk::ImageView> framebufferAttachmentsImageViews{renderResource->framebufferAttachments[eRenderPassAttachmentTransparencyAccum].imageView,
-                                                                        renderResource->framebufferAttachments[eRenderPassAttachmentTransparencyRevealage].imageView,
-                                                                        renderResource->framebufferAttachments[eRenderPassAttachmentColor].imageView,
-                                                                        vulkanRHI->GetDepthImageInfo().imageView};
+        vk::FramebufferCreateInfo framebufferCreateInfo;
+        framebufferCreateInfo.setAttachments(framebufferAttachmentsImageViews)
+            .setWidth(vulkanRHI->GetSwapchainInfo().extent.width)
+            .setHeight(vulkanRHI->GetSwapchainInfo().extent.height)
+            .setRenderPass(renderResource->renderPasses[eRenderPassTypeTransparency])
+            .setLayers(1);
 
-            vk::FramebufferCreateInfo framebufferCreateInfo;
-            framebufferCreateInfo.setAttachments(framebufferAttachmentsImageViews)
-                .setWidth(vulkanRHI->GetSwapchainInfo().extent.width)
-                .setHeight(vulkanRHI->GetSwapchainInfo().extent.height)
-                .setRenderPass(renderResource->renderPasses[eRenderPassTypeTransparency])
-                .setLayers(1);
-
-            swapchainFramebuffers[i] = vulkanRHI->CreateFramebuffer(framebufferCreateInfo);
-        }
+        framebuffer = vulkanRHI->CreateFramebuffer(framebufferCreateInfo);
     }
 
     void TransparencyPass::SetupDescriptorSet()
@@ -366,7 +358,7 @@ namespace XrayEngine
 
         vk::RenderPassBeginInfo beginInfo;
         beginInfo.setRenderPass(renderResource->renderPasses[eRenderPassTypeTransparency])
-            .setFramebuffer(swapchainFramebuffers[vulkanRHI->GetCurrentSwapchainImageIndex()])
+            .setFramebuffer(framebuffer)
             .setRenderArea(renderArea)
             .setClearValues(clearValues);
 

@@ -48,7 +48,7 @@ namespace XrayEngine
         void SetupRenderPass();
         void SetupPipelines();
         void SetupDescriptorSetLayout();
-        void SetupSwapchainFramebuffers();
+        void SetupFramebuffer();
         void SetupDescriptorSet();
     };
 }

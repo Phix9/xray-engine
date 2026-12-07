@@ -39,6 +39,9 @@ namespace XrayEngine
         std::vector<RenderPipeline> renderPipelines;
         std::vector<vk::DescriptorSetLayout> descriptorSetLayouts;
         std::vector<vk::DescriptorSet> descriptorSets;
+        std::vector<std::vector<vk::DescriptorSet>> pingPongDescriptorSets{eRenderTargetCount};
+        vk::Framebuffer framebuffer;
+        std::vector<vk::Framebuffer> postProcessFramebuffers{eRenderTargetCount};
         std::vector<vk::Framebuffer> swapchainFramebuffers;
     };
 }

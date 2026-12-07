@@ -14,7 +14,8 @@
 #include "render/passes/forwardLightingPass.hpp"
 #include "render/passes/transparencyPass.hpp"
 #include "render/passes/toneMappingPass.hpp"
-#include "render/passes/emptyPostProcessPass.hpp"
+#include "render/passes/fxaaPass.hpp"
+#include "render/passes/presentPass.hpp"
 
 namespace XrayEngine
 {
@@ -49,7 +50,8 @@ namespace XrayEngine
         std::shared_ptr<ForwardLightingPass> forwardLightingPass;
         std::shared_ptr<TransparencyPass> transparencyPass;
         std::shared_ptr<ToneMappingPass> toneMappingPass;
-        std::shared_ptr<EmptyPostProcessPass> emptyPostProcessPass;
+        std::shared_ptr<FXAAPass> fxaaPass;
+        std::shared_ptr<PresentPass> presentPass;
 
         void ProcessRenderData();
     };

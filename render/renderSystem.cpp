@@ -78,11 +78,17 @@ namespace XrayEngine
         toneMappingPass = std::make_shared<ToneMappingPass>();
         toneMappingPass->Initialize(&toneMappingPassInitInfo);
 
-        EmptyPostProcessPassInitInfo emptyPostProcessPassInitInfo;
-        emptyPostProcessPassInitInfo.vulkanRHI = vulkanRHI;
-        emptyPostProcessPassInitInfo.renderResource = renderResource;
-        emptyPostProcessPass = std::make_shared<EmptyPostProcessPass>();
-        emptyPostProcessPass->Initialize(&emptyPostProcessPassInitInfo);
+        FXAAPassInitInfo fxaaPassInitInfo;
+        fxaaPassInitInfo.vulkanRHI = vulkanRHI;
+        fxaaPassInitInfo.renderResource = renderResource;
+        fxaaPass = std::make_shared<FXAAPass>();
+        fxaaPass->Initialize(&fxaaPassInitInfo);
+
+        PresentPassInitInfo presentPassInitInfo;
+        presentPassInitInfo.vulkanRHI = vulkanRHI;
+        presentPassInitInfo.renderResource = renderResource;
+        presentPass = std::make_shared<PresentPass>();
+        presentPass->Initialize(&presentPassInitInfo);
 
         renderResource->CreateModel("asset/models/blue_archivekasumizawa_miyu/scene.gltf");
 
@@ -113,7 +119,8 @@ namespace XrayEngine
         forwardLightingPass->Quit();
         transparencyPass->Quit();
         toneMappingPass->Quit();
-        emptyPostProcessPass->Quit();
+        fxaaPass->Quit();
+        presentPass->Quit();
 
         vulkanRHI->Quit();
     }
@@ -125,6 +132,7 @@ namespace XrayEngine
         renderResource->UpdatePerFramebuffer(renderScene, renderCamera);
         vulkanRHI->PrepareBeforeRender();
         renderResource->ResetRingBufferOffset();
+        renderResource->ResetRenderTarget();
 
         computePipeline->Compute();
 
@@ -132,7 +140,8 @@ namespace XrayEngine
         forwardLightingPass->Draw();
         transparencyPass->Draw();
         toneMappingPass->Draw();
-        // emptyPostProcessPass->Draw();
+        fxaaPass->Draw();
+        presentPass->Draw();
 
         vulkanRHI->SubmitRendering();
     }

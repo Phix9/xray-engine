@@ -7,16 +7,13 @@ namespace XrayEngine
         RenderPass::Initialize(initInfo);
 
         SetupRenderPass();
-        SetupSwapchainFramebuffers();
+        SetupFramebuffer();
         SetupDescriptorSet();
     }
 
     void ForwardLightingPass::Quit()
     {
-        for (const vk::Framebuffer &framebuffer : swapchainFramebuffers)
-        {
-            vulkanRHI->DestroyFramebuffer(framebuffer);
-        }
+        vulkanRHI->DestroyFramebuffer(framebuffer);
 
         vulkanRHI->DestroyRenderPass(renderResource->renderPasses[eRenderPassTypeForwardLighting]);
     }
@@ -24,7 +21,7 @@ namespace XrayEngine
     void ForwardLightingPass::SetupRenderPass()
     {
         vk::AttachmentDescription colorAttachment;
-        colorAttachment.setFormat(renderResource->framebufferAttachments[eRenderPassAttachmentColor].format)
+        colorAttachment.setFormat(renderResource->framebufferAttachments[eRenderPassAttachmentColorOdd].format)
             .setSamples(vk::SampleCountFlagBits::e1)
             .setInitialLayout(vk::ImageLayout::eColorAttachmentOptimal)
             .setFinalLayout(vk::ImageLayout::eColorAttachmentOptimal)
@@ -61,24 +58,19 @@ namespace XrayEngine
         renderResource->renderPasses[eRenderPassTypeForwardLighting] = vulkanRHI->CreateRenderPass(createInfo);
     }
 
-    void ForwardLightingPass::SetupSwapchainFramebuffers()
+    void ForwardLightingPass::SetupFramebuffer()
     {
-        swapchainFramebuffers.resize(vulkanRHI->GetSwapchainImageViews().size());
+        std::vector<vk::ImageView> framebufferAttachmentsImageViews{renderResource->framebufferAttachments[eRenderPassAttachmentColorOdd].imageView,
+                                                                    vulkanRHI->GetDepthImageInfo().imageView};
 
-        for (size_t i = 0; i < swapchainFramebuffers.size(); i++)
-        {
-            std::vector<vk::ImageView> framebufferAttachmentsImageViews{renderResource->framebufferAttachments[eRenderPassAttachmentColor].imageView,
-                                                                        vulkanRHI->GetDepthImageInfo().imageView};
+        vk::FramebufferCreateInfo framebufferCreateInfo;
+        framebufferCreateInfo.setAttachments(framebufferAttachmentsImageViews)
+            .setWidth(vulkanRHI->GetSwapchainInfo().extent.width)
+            .setHeight(vulkanRHI->GetSwapchainInfo().extent.height)
+            .setRenderPass(renderResource->renderPasses[eRenderPassTypeForwardLighting])
+            .setLayers(1);
 
-            vk::FramebufferCreateInfo framebufferCreateInfo;
-            framebufferCreateInfo.setAttachments(framebufferAttachmentsImageViews)
-                .setWidth(vulkanRHI->GetSwapchainInfo().extent.width)
-                .setHeight(vulkanRHI->GetSwapchainInfo().extent.height)
-                .setRenderPass(renderResource->renderPasses[eRenderPassTypeForwardLighting])
-                .setLayers(1);
-
-            swapchainFramebuffers[i] = vulkanRHI->CreateFramebuffer(framebufferCreateInfo);
-        }
+        framebuffer = vulkanRHI->CreateFramebuffer(framebufferCreateInfo);
     }
 
     void ForwardLightingPass::SetupDescriptorSet()
@@ -118,7 +110,7 @@ namespace XrayEngine
 
         vk::RenderPassBeginInfo beginInfo;
         beginInfo.setRenderPass(renderResource->renderPasses[eRenderPassTypeForwardLighting])
-            .setFramebuffer(swapchainFramebuffers[vulkanRHI->GetCurrentSwapchainImageIndex()])
+            .setFramebuffer(framebuffer)
             .setRenderArea(renderArea)
             .setClearValues(clearValues);
 

@@ -15,7 +15,7 @@ namespace XrayEngine
         SetupDescriptorSetLayout();
         SetupRenderPass();
         SetupPipelines();
-        SetupSwapchainFramebuffers();
+        SetupFramebuffer();
         SetupDescriptorSet();
     }
 
@@ -32,10 +32,7 @@ namespace XrayEngine
             vulkanRHI->DestroyPipeline(renderPipeline.pipeline);
         }
 
-        for (const vk::Framebuffer &framebuffer : swapchainFramebuffers)
-        {
-            vulkanRHI->DestroyFramebuffer(framebuffer);
-        }
+        vulkanRHI->DestroyFramebuffer(framebuffer);
 
         vulkanRHI->DestroyRenderPass(renderResource->renderPasses[eRenderPassTypeDeferredLighting]);
     }
@@ -51,7 +48,7 @@ namespace XrayEngine
             .setInitialLayout(vk::ImageLayout::eUndefined)
             .setFinalLayout(vk::ImageLayout::eShaderReadOnlyOptimal)
             .setLoadOp(vk::AttachmentLoadOp::eClear)
-            .setStoreOp(vk::AttachmentStoreOp::eStore)
+            .setStoreOp(vk::AttachmentStoreOp::eDontCare)
             .setStencilLoadOp(vk::AttachmentLoadOp::eDontCare)
             .setStencilStoreOp(vk::AttachmentStoreOp::eDontCare);
 
@@ -61,7 +58,7 @@ namespace XrayEngine
             .setInitialLayout(vk::ImageLayout::eUndefined)
             .setFinalLayout(vk::ImageLayout::eShaderReadOnlyOptimal)
             .setLoadOp(vk::AttachmentLoadOp::eClear)
-            .setStoreOp(vk::AttachmentStoreOp::eStore)
+            .setStoreOp(vk::AttachmentStoreOp::eDontCare)
             .setStencilLoadOp(vk::AttachmentLoadOp::eDontCare)
             .setStencilStoreOp(vk::AttachmentStoreOp::eDontCare);
 
@@ -71,12 +68,12 @@ namespace XrayEngine
             .setInitialLayout(vk::ImageLayout::eUndefined)
             .setFinalLayout(vk::ImageLayout::eShaderReadOnlyOptimal)
             .setLoadOp(vk::AttachmentLoadOp::eClear)
-            .setStoreOp(vk::AttachmentStoreOp::eStore)
+            .setStoreOp(vk::AttachmentStoreOp::eDontCare)
             .setStencilLoadOp(vk::AttachmentLoadOp::eDontCare)
             .setStencilStoreOp(vk::AttachmentStoreOp::eDontCare);
 
         vk::AttachmentDescription &colorAttachmentDescription = attachmentDescriptions[eDeferredLightingAttachmentColor];
-        colorAttachmentDescription.setFormat(renderResource->framebufferAttachments[eRenderPassAttachmentColor].format)
+        colorAttachmentDescription.setFormat(renderResource->framebufferAttachments[eRenderPassAttachmentColorOdd].format)
             .setSamples(vk::SampleCountFlagBits::e1)
             .setInitialLayout(vk::ImageLayout::eUndefined)
             .setFinalLayout(vk::ImageLayout::eColorAttachmentOptimal)
@@ -371,27 +368,22 @@ namespace XrayEngine
         }
     }
 
-    void DeferredLightingPass::SetupSwapchainFramebuffers()
+    void DeferredLightingPass::SetupFramebuffer()
     {
-        swapchainFramebuffers.resize(vulkanRHI->GetSwapchainImageViews().size());
+        std::vector<vk::ImageView> framebufferAttachmentsImageViews{renderResource->framebufferAttachments[eRenderPassAttachmentGBufferA].imageView,
+                                                                    renderResource->framebufferAttachments[eRenderPassAttachmentGBufferB].imageView,
+                                                                    renderResource->framebufferAttachments[eRenderPassAttachmentGBufferC].imageView,
+                                                                    renderResource->framebufferAttachments[eRenderPassAttachmentColorOdd].imageView,
+                                                                    vulkanRHI->GetDepthImageInfo().imageView};
 
-        for (int i = 0; i < swapchainFramebuffers.size(); i++)
-        {
-            std::vector<vk::ImageView> framebufferAttachmentsImageViews{renderResource->framebufferAttachments[eRenderPassAttachmentGBufferA].imageView,
-                                                                        renderResource->framebufferAttachments[eRenderPassAttachmentGBufferB].imageView,
-                                                                        renderResource->framebufferAttachments[eRenderPassAttachmentGBufferC].imageView,
-                                                                        renderResource->framebufferAttachments[eRenderPassAttachmentColor].imageView,
-                                                                        vulkanRHI->GetDepthImageInfo().imageView};
+        vk::FramebufferCreateInfo createInfo;
+        createInfo.setAttachments(framebufferAttachmentsImageViews)
+            .setWidth(vulkanRHI->GetSwapchainInfo().extent.width)
+            .setHeight(vulkanRHI->GetSwapchainInfo().extent.height)
+            .setRenderPass(renderResource->renderPasses[eRenderPassTypeDeferredLighting])
+            .setLayers(1);
 
-            vk::FramebufferCreateInfo createInfo;
-            createInfo.setAttachments(framebufferAttachmentsImageViews)
-                .setWidth(vulkanRHI->GetSwapchainInfo().extent.width)
-                .setHeight(vulkanRHI->GetSwapchainInfo().extent.height)
-                .setRenderPass(renderResource->renderPasses[eRenderPassTypeDeferredLighting])
-                .setLayers(1);
-
-            swapchainFramebuffers[i] = vulkanRHI->CreateFramebuffer(createInfo);
-        }
+        framebuffer = vulkanRHI->CreateFramebuffer(createInfo);
     }
 
     void DeferredLightingPass::SetupDescriptorSetLayout()
@@ -487,7 +479,7 @@ namespace XrayEngine
 
         vk::RenderPassBeginInfo beginInfo;
         beginInfo.setRenderPass(renderResource->renderPasses[eRenderPassTypeDeferredLighting])
-            .setFramebuffer(swapchainFramebuffers[vulkanRHI->GetCurrentSwapchainImageIndex()])
+            .setFramebuffer(framebuffer)
             .setRenderArea(renderArea)
             .setClearValues(clearValues);
 

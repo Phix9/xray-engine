@@ -4,21 +4,21 @@
 
 namespace XrayEngine
 {
-    struct EmptyPostProcessPassInitInfo : RenderPassInitInfo
+    struct PresentPassInitInfo : RenderPassInitInfo
     {
     };
 
-    class EmptyPostProcessPass : public RenderPass
+    class PresentPass : public RenderPass
     {
         enum RenderPipelineType : uint8_t
         {
-            eRenderPipelineTypeEmptyPostProcess,
+            eRenderPipelineTypePresent,
             eRenderPipelineTypeCount,
         };
 
         enum DescriptorSetLayoutType : uint8_t
         {
-            eDescriptorSetLayoutEmptyPostProcess,
+            eDescriptorSetLayoutPresent,
             eDescriptorSetLayoutCount,
         };
 

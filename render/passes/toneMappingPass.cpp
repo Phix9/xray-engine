@@ -11,15 +11,15 @@ namespace XrayEngine
         SetupDescriptorSetLayout();
         SetupRenderPass();
         SetupPipelines();
-        SetupSwapchainFramebuffers();
+        SetupPostProcessFramebuffers();
         SetupDescriptorSet();
     }
 
     void ToneMappingPass::Quit()
     {
-        for (const vk::Framebuffer &framebuffer : swapchainFramebuffers)
+        for (const vk::Framebuffer &postProcessFramebuffer : postProcessFramebuffers)
         {
-            vulkanRHI->DestroyFramebuffer(framebuffer);
+            vulkanRHI->DestroyFramebuffer(postProcessFramebuffer);
         }
 
         vulkanRHI->DestroyRenderPass(renderResource->renderPasses[eRenderPassTypeToneMapping]);
@@ -28,36 +28,23 @@ namespace XrayEngine
     void ToneMappingPass::SetupRenderPass()
     {
         vk::AttachmentDescription colorAttachment;
-        colorAttachment.setFormat(vulkanRHI->GetSwapchainInfo().format)
+        colorAttachment.setFormat(renderResource->framebufferAttachments[eRenderPassAttachmentColorOdd].format)
             .setSamples(vk::SampleCountFlagBits::e1)
             .setInitialLayout(vk::ImageLayout::eUndefined)
-            .setFinalLayout(vk::ImageLayout::ePresentSrcKHR)
+            .setFinalLayout(vk::ImageLayout::eShaderReadOnlyOptimal)
             .setLoadOp(vk::AttachmentLoadOp::eClear)
             .setStoreOp(vk::AttachmentStoreOp::eStore)
             .setStencilLoadOp(vk::AttachmentLoadOp::eDontCare)
             .setStencilStoreOp(vk::AttachmentStoreOp::eDontCare);
 
-        vk::AttachmentDescription depthAttachment;
-        depthAttachment.setFormat(vulkanRHI->GetDepthImageInfo().format)
-            .setSamples(vk::SampleCountFlagBits::e1)
-            .setInitialLayout(vk::ImageLayout::eDepthStencilAttachmentOptimal)
-            .setFinalLayout(vk::ImageLayout::eDepthStencilAttachmentOptimal)
-            .setLoadOp(vk::AttachmentLoadOp::eLoad)
-            .setStoreOp(vk::AttachmentStoreOp::eStore)
-            .setStencilLoadOp(vk::AttachmentLoadOp::eDontCare)
-            .setStencilStoreOp(vk::AttachmentStoreOp::eDontCare);
-
-        std::vector<vk::AttachmentDescription> attachmentDescriptions{colorAttachment, depthAttachment};
+        std::vector<vk::AttachmentDescription> attachmentDescriptions{colorAttachment};
 
         vk::AttachmentReference colorAttachmentRef;
         colorAttachmentRef.setAttachment(0).setLayout(vk::ImageLayout::eColorAttachmentOptimal);
-        vk::AttachmentReference depthAttachmentRef;
-        depthAttachmentRef.setAttachment(1).setLayout(vk::ImageLayout::eDepthStencilAttachmentOptimal);
 
         vk::SubpassDescription subpass;
         subpass.setPipelineBindPoint(vk::PipelineBindPoint::eGraphics)
-            .setColorAttachments(colorAttachmentRef)
-            .setPDepthStencilAttachment(&depthAttachmentRef);
+            .setColorAttachments(colorAttachmentRef);
 
         vk::RenderPassCreateInfo createInfo;
         createInfo.setAttachments(attachmentDescriptions).setSubpasses(subpass);
@@ -158,14 +145,10 @@ namespace XrayEngine
         vulkanRHI->DestroyShaderModule(fragShader);
     }
 
-    void ToneMappingPass::SetupSwapchainFramebuffers()
+    void ToneMappingPass::SetupPostProcessFramebuffers()
     {
-        swapchainFramebuffers.resize(vulkanRHI->GetSwapchainImageViews().size());
-
-        for (size_t i = 0; i < swapchainFramebuffers.size(); i++)
         {
-            std::vector<vk::ImageView> framebufferAttachmentsImageViews{vulkanRHI->GetSwapchainImageViews()[i],
-                                                                        vulkanRHI->GetDepthImageInfo().imageView};
+            std::vector<vk::ImageView> framebufferAttachmentsImageViews{renderResource->framebufferAttachments[eRenderPassAttachmentColorEven].imageView};
 
             vk::FramebufferCreateInfo framebufferCreateInfo;
             framebufferCreateInfo.setAttachments(framebufferAttachmentsImageViews)
@@ -174,7 +157,20 @@ namespace XrayEngine
                 .setRenderPass(renderResource->renderPasses[eRenderPassTypeToneMapping])
                 .setLayers(1);
 
-            swapchainFramebuffers[i] = vulkanRHI->CreateFramebuffer(framebufferCreateInfo);
+            postProcessFramebuffers[eRenderTargetOdd] = vulkanRHI->CreateFramebuffer(framebufferCreateInfo);
+        }
+
+        {
+            std::vector<vk::ImageView> framebufferAttachmentsImageViews{renderResource->framebufferAttachments[eRenderPassAttachmentColorOdd].imageView};
+
+            vk::FramebufferCreateInfo framebufferCreateInfo;
+            framebufferCreateInfo.setAttachments(framebufferAttachmentsImageViews)
+                .setWidth(vulkanRHI->GetSwapchainInfo().extent.width)
+                .setHeight(vulkanRHI->GetSwapchainInfo().extent.height)
+                .setRenderPass(renderResource->renderPasses[eRenderPassTypeToneMapping])
+                .setLayers(1);
+
+            postProcessFramebuffers[eRenderTargetEven] = vulkanRHI->CreateFramebuffer(framebufferCreateInfo);
         }
     }
 
@@ -205,39 +201,77 @@ namespace XrayEngine
 
     void ToneMappingPass::SetupDescriptorSet()
     {
-        descriptorSets.resize(eDescriptorSetLayoutCount);
+        {
+            pingPongDescriptorSets[eRenderTargetOdd].resize(eDescriptorSetLayoutCount);
 
-        vk::DescriptorSetAllocateInfo allocateInfo;
-        allocateInfo.setDescriptorPool(vulkanRHI->GetDescriptorPool())
-            .setDescriptorSetCount(1)
-            .setSetLayouts(descriptorSetLayouts[eDescriptorSetLayoutToneMapping]);
-        descriptorSets[eDescriptorSetLayoutToneMapping] = vulkanRHI->AllocateDescriptorSets(allocateInfo);
+            vk::DescriptorSetAllocateInfo allocateInfo;
+            allocateInfo.setDescriptorPool(vulkanRHI->GetDescriptorPool())
+                .setDescriptorSetCount(1)
+                .setSetLayouts(descriptorSetLayouts[eDescriptorSetLayoutToneMapping]);
+            pingPongDescriptorSets[eRenderTargetOdd][eDescriptorSetLayoutToneMapping] = vulkanRHI->AllocateDescriptorSets(allocateInfo);
 
-        vk::DescriptorImageInfo imageInfo;
-        imageInfo.setSampler(renderResource->sampler)
-            .setImageView(renderResource->framebufferAttachments[eRenderPassAttachmentColor].imageView)
-            .setImageLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
+            vk::DescriptorImageInfo imageInfo;
+            imageInfo.setSampler(renderResource->sampler)
+                .setImageView(renderResource->framebufferAttachments[eRenderPassAttachmentColorOdd].imageView)
+                .setImageLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
 
-        vk::WriteDescriptorSet write;
-        write.setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
-            .setImageInfo(imageInfo)
-            .setDstSet(descriptorSets[eDescriptorSetLayoutToneMapping])
-            .setDstBinding(0)
-            .setDescriptorCount(1);
+            vk::WriteDescriptorSet write;
+            write.setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
+                .setImageInfo(imageInfo)
+                .setDstSet(pingPongDescriptorSets[eRenderTargetOdd][eDescriptorSetLayoutToneMapping])
+                .setDstBinding(0)
+                .setDescriptorCount(1);
 
-        vk::DescriptorImageInfo lutInfo;
-        lutInfo.setSampler(renderResource->chromaticsResource.colorLUTSampler)
-            .setImageView(renderResource->chromaticsResource.colorLUT.imageView)
-            .setImageLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
+            vk::DescriptorImageInfo lutInfo;
+            lutInfo.setSampler(renderResource->chromaticsResource.colorLUTSampler)
+                .setImageView(renderResource->chromaticsResource.colorLUT.imageView)
+                .setImageLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
 
-        vk::WriteDescriptorSet lutWrite;
-        lutWrite.setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
-            .setImageInfo(lutInfo)
-            .setDstSet(descriptorSets[eDescriptorSetLayoutToneMapping])
-            .setDstBinding(1)
-            .setDescriptorCount(1);
+            vk::WriteDescriptorSet lutWrite;
+            lutWrite.setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
+                .setImageInfo(lutInfo)
+                .setDstSet(pingPongDescriptorSets[eRenderTargetOdd][eDescriptorSetLayoutToneMapping])
+                .setDstBinding(1)
+                .setDescriptorCount(1);
 
-        vulkanRHI->UpdateDescriptorSets({write, lutWrite}, {});
+            vulkanRHI->UpdateDescriptorSets({write, lutWrite}, {});
+        }
+
+        {
+            pingPongDescriptorSets[eRenderTargetEven].resize(eDescriptorSetLayoutCount);
+
+            vk::DescriptorSetAllocateInfo allocateInfo;
+            allocateInfo.setDescriptorPool(vulkanRHI->GetDescriptorPool())
+                .setDescriptorSetCount(1)
+                .setSetLayouts(descriptorSetLayouts[eDescriptorSetLayoutToneMapping]);
+            pingPongDescriptorSets[eRenderTargetEven][eDescriptorSetLayoutToneMapping] = vulkanRHI->AllocateDescriptorSets(allocateInfo);
+
+            vk::DescriptorImageInfo imageInfo;
+            imageInfo.setSampler(renderResource->sampler)
+                .setImageView(renderResource->framebufferAttachments[eRenderPassAttachmentColorEven].imageView)
+                .setImageLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
+
+            vk::WriteDescriptorSet write;
+            write.setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
+                .setImageInfo(imageInfo)
+                .setDstSet(pingPongDescriptorSets[eRenderTargetEven][eDescriptorSetLayoutToneMapping])
+                .setDstBinding(0)
+                .setDescriptorCount(1);
+
+            vk::DescriptorImageInfo lutInfo;
+            lutInfo.setSampler(renderResource->chromaticsResource.colorLUTSampler)
+                .setImageView(renderResource->chromaticsResource.colorLUT.imageView)
+                .setImageLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
+
+            vk::WriteDescriptorSet lutWrite;
+            lutWrite.setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
+                .setImageInfo(lutInfo)
+                .setDstSet(pingPongDescriptorSets[eRenderTargetEven][eDescriptorSetLayoutToneMapping])
+                .setDstBinding(1)
+                .setDescriptorCount(1);
+
+            vulkanRHI->UpdateDescriptorSets({write, lutWrite}, {});
+        }
     }
 
     void ToneMappingPass::Draw()
@@ -246,13 +280,12 @@ namespace XrayEngine
         renderArea.setOffset({0, 0})
             .setExtent(vulkanRHI->GetSwapchainInfo().extent);
 
-        std::vector<vk::ClearValue> clearValues(2);
+        std::vector<vk::ClearValue> clearValues(1);
         clearValues[0].setColor({0.0f, 0.0f, 0.0f, 0.0f});
-        clearValues[1].setDepthStencil({1.0f, 0});
 
         vk::RenderPassBeginInfo beginInfo;
         beginInfo.setRenderPass(renderResource->renderPasses[eRenderPassTypeToneMapping])
-            .setFramebuffer(swapchainFramebuffers[vulkanRHI->GetCurrentSwapchainImageIndex()])
+            .setFramebuffer(postProcessFramebuffers[renderResource->currentRenderTarget])
             .setRenderArea(renderArea)
             .setClearValues(clearValues);
 
@@ -268,11 +301,13 @@ namespace XrayEngine
 
         vulkanRHI->CommandBindDescriptorSet(commandBuffer, vk::PipelineBindPoint::eGraphics,
                                             renderPipelines[eRenderPipelineTypeToneMapping].layout, 0,
-                                            {descriptorSets[eDescriptorSetLayoutToneMapping]},
+                                            {pingPongDescriptorSets[renderResource->currentRenderTarget][eDescriptorSetLayoutToneMapping]},
                                             {});
 
         vulkanRHI->CommandDraw(commandBuffer, 3, 1, 0, 0);
 
         vulkanRHI->CommandEndRenderPass(commandBuffer);
+
+        renderResource->SwapRenderTarget();
     }
 }

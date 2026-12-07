@@ -35,19 +35,28 @@ namespace XrayEngine
         eRenderPassTypeForwardLighting,
         eRenderPassTypeTransparency,
         eRenderPassTypeToneMapping,
-        eRenderPassTypeEmptyPostProcess,
+        eRenderPassTypeFXAA,
+        eRenderPassTypePresent,
         eRenderPassTypeCount,
     };
 
     enum RenderPassAttachment : uint8_t
     {
-        eRenderPassAttachmentColor,
+        eRenderPassAttachmentColorOdd,
+        eRenderPassAttachmentColorEven,
         eRenderPassAttachmentGBufferA,
         eRenderPassAttachmentGBufferB,
         eRenderPassAttachmentGBufferC,
         eRenderPassAttachmentTransparencyAccum,
         eRenderPassAttachmentTransparencyRevealage,
         eRenderPassAttachmentCount,
+    };
+
+    enum RenderTarget : uint8_t
+    {
+        eRenderTargetOdd,
+        eRenderTargetEven,
+        eRenderTargetCount,
     };
 
     struct RenderResourceInitInfo
@@ -163,10 +172,16 @@ namespace XrayEngine
         vk::Sampler colorLUTSampler;
     };
 
+    struct FXAAResource
+    {
+        vk::Sampler FXAASampler;
+    };
+
     class RenderResource
     {
     public:
         uint32_t perFrameDynamicOffset;
+        RenderTarget currentRenderTarget;
 
         std::shared_ptr<VulkanRHI> vulkanRHI;
 
@@ -192,6 +207,7 @@ namespace XrayEngine
         vk::Sampler sampler;
 
         ChromaticsResource chromaticsResource;
+        FXAAResource fxaaResource;
 
         Storage storage;
 
@@ -203,6 +219,8 @@ namespace XrayEngine
         void CreateMaterial(std::string filePath);
         void CreateRenderQueue();
         void ResetRingBufferOffset();
+        void ResetRenderTarget();
+        void SwapRenderTarget();
         void UpdatePerFramebuffer(std::shared_ptr<RenderScene> renderScene, std::shared_ptr<RenderCamera> camera);
         void TransitionImageLayout(vk::Image image, vk::ImageLayout oldLayout, vk::ImageLayout newLayout);
 
@@ -214,6 +232,7 @@ namespace XrayEngine
         void CreateStorageBuffer();
         void CreateFrameBufferAttachments();
         void CreateChromaticsResource();
+        void CreateFXAAResource();
 
         MaterialLayout CreateDeferredLightingMaterialLayout(const MaterialData& materialData);
         MaterialLayout CreateForwardLightingMaterialLayout(const MaterialData& materialData);

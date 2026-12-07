@@ -1,81 +1,68 @@
-#include "render/passes/emptyPostProcessPass.hpp"
+#include "render/passes/fxaaPass.hpp"
 
 #include <fullscreen_triangle_vert.hpp>
-#include <empty_post_process_frag.hpp>
+#include <fxaa_frag.hpp>
 
 namespace XrayEngine
 {
-    void EmptyPostProcessPass::Initialize(const RenderPassInitInfo *initInfo)
+    void FXAAPass::Initialize(const RenderPassInitInfo *initInfo)
     {
         RenderPass::Initialize(initInfo);
         SetupDescriptorSetLayout();
         SetupRenderPass();
         SetupPipelines();
-        SetupSwapchainFramebuffers();
+        SetupPostProcessFramebuffers();
         SetupDescriptorSet();
     }
 
-    void EmptyPostProcessPass::Quit()
+    void FXAAPass::Quit()
     {
-        for (const vk::Framebuffer &framebuffer : swapchainFramebuffers)
+        for (const vk::Framebuffer &postProcessFramebuffer : postProcessFramebuffers)
         {
-            vulkanRHI->DestroyFramebuffer(framebuffer);
+            vulkanRHI->DestroyFramebuffer(postProcessFramebuffer);
         }
 
-        vulkanRHI->DestroyRenderPass(renderResource->renderPasses[eRenderPassTypeEmptyPostProcess]);
+        vulkanRHI->DestroyRenderPass(renderResource->renderPasses[eRenderPassTypeFXAA]);
     }
 
-    void EmptyPostProcessPass::SetupRenderPass()
+    void FXAAPass::SetupRenderPass()
     {
         vk::AttachmentDescription colorAttachment;
-        colorAttachment.setFormat(vulkanRHI->GetSwapchainInfo().format)
+        colorAttachment.setFormat(renderResource->framebufferAttachments[eRenderPassAttachmentColorOdd].format)
             .setSamples(vk::SampleCountFlagBits::e1)
             .setInitialLayout(vk::ImageLayout::eUndefined)
-            .setFinalLayout(vk::ImageLayout::ePresentSrcKHR)
+            .setFinalLayout(vk::ImageLayout::eShaderReadOnlyOptimal)
             .setLoadOp(vk::AttachmentLoadOp::eClear)
             .setStoreOp(vk::AttachmentStoreOp::eStore)
             .setStencilLoadOp(vk::AttachmentLoadOp::eDontCare)
             .setStencilStoreOp(vk::AttachmentStoreOp::eDontCare);
 
-        vk::AttachmentDescription depthAttachment;
-        depthAttachment.setFormat(vulkanRHI->GetDepthImageInfo().format)
-            .setSamples(vk::SampleCountFlagBits::e1)
-            .setInitialLayout(vk::ImageLayout::eDepthStencilAttachmentOptimal)
-            .setFinalLayout(vk::ImageLayout::eDepthStencilAttachmentOptimal)
-            .setLoadOp(vk::AttachmentLoadOp::eLoad)
-            .setStoreOp(vk::AttachmentStoreOp::eStore)
-            .setStencilLoadOp(vk::AttachmentLoadOp::eDontCare)
-            .setStencilStoreOp(vk::AttachmentStoreOp::eDontCare);
-
-        std::vector<vk::AttachmentDescription> attachmentDescriptions{colorAttachment, depthAttachment};
+        std::vector<vk::AttachmentDescription> attachmentDescriptions{colorAttachment};
 
         vk::AttachmentReference colorAttachmentRef;
         colorAttachmentRef.setAttachment(0).setLayout(vk::ImageLayout::eColorAttachmentOptimal);
-        vk::AttachmentReference depthAttachmentRef;
-        depthAttachmentRef.setAttachment(1).setLayout(vk::ImageLayout::eDepthStencilAttachmentOptimal);
 
         vk::SubpassDescription subpass;
         subpass.setPipelineBindPoint(vk::PipelineBindPoint::eGraphics)
-            .setColorAttachments(colorAttachmentRef)
-            .setPDepthStencilAttachment(&depthAttachmentRef);
+            .setColorAttachments(colorAttachmentRef);
 
         vk::RenderPassCreateInfo createInfo;
         createInfo.setAttachments(attachmentDescriptions).setSubpasses(subpass);
-        renderResource->renderPasses[eRenderPassTypeEmptyPostProcess] = vulkanRHI->CreateRenderPass(createInfo);
+        renderResource->renderPasses[eRenderPassTypeFXAA] = vulkanRHI->CreateRenderPass(createInfo);
     }
 
-    void EmptyPostProcessPass::SetupPipelines()
+    void FXAAPass::SetupPipelines()
     {
         renderPipelines.resize(eRenderPipelineTypeCount);
 
         vk::ShaderModule vertShader = vulkanRHI->CreateShaderModule(FULLSCREEN_TRIANGLE_VERT);
-        vk::ShaderModule fragShader = vulkanRHI->CreateShaderModule(EMPTY_POST_PROCESS_FRAG);
+        vk::ShaderModule fragShader = vulkanRHI->CreateShaderModule(FXAA_FRAG);
 
         // layout
         vk::PipelineLayoutCreateInfo layoutCreateInfo;
-        std::vector<vk::DescriptorSetLayout> pipelineDescriptorSetLayouts = {descriptorSetLayouts[eDescriptorSetLayoutEmptyPostProcess]};
+        std::vector<vk::DescriptorSetLayout> pipelineDescriptorSetLayouts = {descriptorSetLayouts[eDescriptorSetLayoutFXAA]};
         layoutCreateInfo.setSetLayouts(pipelineDescriptorSetLayouts);
-        renderPipelines[eRenderPipelineTypeEmptyPostProcess].layout = vulkanRHI->CreatePipelineLayout(layoutCreateInfo);
+        renderPipelines[eRenderPipelineTypeFXAA].layout = vulkanRHI->CreatePipelineLayout(layoutCreateInfo);
 
         // shader
         vk::PipelineShaderStageCreateInfo vertShaderStageCreateInfo;
@@ -148,92 +135,126 @@ namespace XrayEngine
             .setPColorBlendState(&colorBlendCreateInfo)
             .setPDepthStencilState(&depthStencilStateCreateInfo)
             .setPDynamicState(&dynamicStateCreateInfo)
-            .setRenderPass(renderResource->renderPasses[eRenderPassTypeEmptyPostProcess])
+            .setRenderPass(renderResource->renderPasses[eRenderPassTypeFXAA])
             .setSubpass(0)
-            .setLayout(renderPipelines[eRenderPipelineTypeEmptyPostProcess].layout);
+            .setLayout(renderPipelines[eRenderPipelineTypeFXAA].layout);
 
-        renderPipelines[eRenderPipelineTypeEmptyPostProcess].pipeline = vulkanRHI->CreateGraphicsPipeline(createInfo);
+        renderPipelines[eRenderPipelineTypeFXAA].pipeline = vulkanRHI->CreateGraphicsPipeline(createInfo);
 
         vulkanRHI->DestroyShaderModule(vertShader);
         vulkanRHI->DestroyShaderModule(fragShader);
     }
 
-    void EmptyPostProcessPass::SetupSwapchainFramebuffers()
+    void FXAAPass::SetupPostProcessFramebuffers()
     {
-        swapchainFramebuffers.resize(vulkanRHI->GetSwapchainImageViews().size());
-
-        for (size_t i = 0; i < swapchainFramebuffers.size(); i++)
         {
-            std::vector<vk::ImageView> framebufferAttachmentsImageViews{vulkanRHI->GetSwapchainImageViews()[i],
-                                                                        vulkanRHI->GetDepthImageInfo().imageView};
+            std::vector<vk::ImageView> framebufferAttachmentsImageViews{renderResource->framebufferAttachments[eRenderPassAttachmentColorEven].imageView};
 
             vk::FramebufferCreateInfo framebufferCreateInfo;
             framebufferCreateInfo.setAttachments(framebufferAttachmentsImageViews)
                 .setWidth(vulkanRHI->GetSwapchainInfo().extent.width)
                 .setHeight(vulkanRHI->GetSwapchainInfo().extent.height)
-                .setRenderPass(renderResource->renderPasses[eRenderPassTypeEmptyPostProcess])
+                .setRenderPass(renderResource->renderPasses[eRenderPassTypeFXAA])
                 .setLayers(1);
 
-            swapchainFramebuffers[i] = vulkanRHI->CreateFramebuffer(framebufferCreateInfo);
+            postProcessFramebuffers[eRenderTargetOdd] = vulkanRHI->CreateFramebuffer(framebufferCreateInfo);
+        }
+
+        {
+            std::vector<vk::ImageView> framebufferAttachmentsImageViews{renderResource->framebufferAttachments[eRenderPassAttachmentColorOdd].imageView};
+
+            vk::FramebufferCreateInfo framebufferCreateInfo;
+            framebufferCreateInfo.setAttachments(framebufferAttachmentsImageViews)
+                .setWidth(vulkanRHI->GetSwapchainInfo().extent.width)
+                .setHeight(vulkanRHI->GetSwapchainInfo().extent.height)
+                .setRenderPass(renderResource->renderPasses[eRenderPassTypeFXAA])
+                .setLayers(1);
+
+            postProcessFramebuffers[eRenderTargetEven] = vulkanRHI->CreateFramebuffer(framebufferCreateInfo);
         }
     }
 
-    void EmptyPostProcessPass::SetupDescriptorSetLayout()
+    void FXAAPass::SetupDescriptorSetLayout()
     {
         descriptorSetLayouts.resize(eDescriptorSetLayoutCount);
 
-        std::vector<vk::DescriptorSetLayoutBinding> emptyPostProcessBindings;
-        emptyPostProcessBindings.resize(1);
+        std::vector<vk::DescriptorSetLayoutBinding> FXAABindings;
+        FXAABindings.resize(1);
 
-        emptyPostProcessBindings[0].setBinding(0)
+        FXAABindings[0].setBinding(0)
             .setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
             .setDescriptorCount(1)
             .setStageFlags(vk::ShaderStageFlagBits::eFragment);
 
         vk::DescriptorSetLayoutCreateInfo createInfo;
-        createInfo.setBindings(emptyPostProcessBindings);
+        createInfo.setBindings(FXAABindings);
 
-        descriptorSetLayouts[eDescriptorSetLayoutEmptyPostProcess] = vulkanRHI->CreateDescriptorSetLayout(createInfo);
+        descriptorSetLayouts[eDescriptorSetLayoutFXAA] = vulkanRHI->CreateDescriptorSetLayout(createInfo);
     }
 
-    void EmptyPostProcessPass::SetupDescriptorSet()
+    void FXAAPass::SetupDescriptorSet()
     {
-        descriptorSets.resize(eDescriptorSetLayoutCount);
+        {
+            pingPongDescriptorSets[eRenderTargetOdd].resize(eDescriptorSetLayoutCount);
 
-        vk::DescriptorSetAllocateInfo allocateInfo;
-        allocateInfo.setDescriptorPool(vulkanRHI->GetDescriptorPool())
-            .setDescriptorSetCount(1)
-            .setSetLayouts(descriptorSetLayouts[eDescriptorSetLayoutEmptyPostProcess]);
-        descriptorSets[eDescriptorSetLayoutEmptyPostProcess] = vulkanRHI->AllocateDescriptorSets(allocateInfo);
+            vk::DescriptorSetAllocateInfo allocateInfo;
+            allocateInfo.setDescriptorPool(vulkanRHI->GetDescriptorPool())
+                .setDescriptorSetCount(1)
+                .setSetLayouts(descriptorSetLayouts[eDescriptorSetLayoutFXAA]);
+            pingPongDescriptorSets[eRenderTargetOdd][eDescriptorSetLayoutFXAA] = vulkanRHI->AllocateDescriptorSets(allocateInfo);
 
-        vk::DescriptorImageInfo imageInfo;
-        imageInfo.setSampler(renderResource->sampler)
-            .setImageView(renderResource->framebufferAttachments[eRenderPassAttachmentColor].imageView)
-            .setImageLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
+            vk::DescriptorImageInfo imageInfo;
+            imageInfo.setSampler(renderResource->fxaaResource.FXAASampler)
+                .setImageView(renderResource->framebufferAttachments[eRenderPassAttachmentColorOdd].imageView)
+                .setImageLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
 
-        vk::WriteDescriptorSet write;
-        write.setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
-            .setImageInfo(imageInfo)
-            .setDstSet(descriptorSets[eDescriptorSetLayoutEmptyPostProcess])
-            .setDstBinding(0)
-            .setDescriptorCount(1);
+            vk::WriteDescriptorSet write;
+            write.setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
+                .setImageInfo(imageInfo)
+                .setDstSet(pingPongDescriptorSets[eRenderTargetOdd][eDescriptorSetLayoutFXAA])
+                .setDstBinding(0)
+                .setDescriptorCount(1);
 
-        vulkanRHI->UpdateDescriptorSets({write}, {});
+            vulkanRHI->UpdateDescriptorSets({write}, {});
+        }
+
+        {
+            pingPongDescriptorSets[eRenderTargetEven].resize(eDescriptorSetLayoutCount);
+
+            vk::DescriptorSetAllocateInfo allocateInfo;
+            allocateInfo.setDescriptorPool(vulkanRHI->GetDescriptorPool())
+                .setDescriptorSetCount(1)
+                .setSetLayouts(descriptorSetLayouts[eDescriptorSetLayoutFXAA]);
+            pingPongDescriptorSets[eRenderTargetEven][eDescriptorSetLayoutFXAA] = vulkanRHI->AllocateDescriptorSets(allocateInfo);
+
+            vk::DescriptorImageInfo imageInfo;
+            imageInfo.setSampler(renderResource->fxaaResource.FXAASampler)
+                .setImageView(renderResource->framebufferAttachments[eRenderPassAttachmentColorEven].imageView)
+                .setImageLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
+
+            vk::WriteDescriptorSet write;
+            write.setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
+                .setImageInfo(imageInfo)
+                .setDstSet(pingPongDescriptorSets[eRenderTargetEven][eDescriptorSetLayoutFXAA])
+                .setDstBinding(0)
+                .setDescriptorCount(1);
+
+            vulkanRHI->UpdateDescriptorSets({write}, {});
+        }
     }
 
-    void EmptyPostProcessPass::Draw()
+    void FXAAPass::Draw()
     {
         vk::Rect2D renderArea;
         renderArea.setOffset({0, 0})
             .setExtent(vulkanRHI->GetSwapchainInfo().extent);
 
-        std::vector<vk::ClearValue> clearValues(2);
+        std::vector<vk::ClearValue> clearValues(1);
         clearValues[0].setColor({0.0f, 0.0f, 0.0f, 0.0f});
-        clearValues[1].setDepthStencil({1.0f, 0});
 
         vk::RenderPassBeginInfo beginInfo;
-        beginInfo.setRenderPass(renderResource->renderPasses[eRenderPassTypeEmptyPostProcess])
-            .setFramebuffer(swapchainFramebuffers[vulkanRHI->GetCurrentSwapchainImageIndex()])
+        beginInfo.setRenderPass(renderResource->renderPasses[eRenderPassTypeFXAA])
+            .setFramebuffer(postProcessFramebuffers[renderResource->currentRenderTarget])
             .setRenderArea(renderArea)
             .setClearValues(clearValues);
 
@@ -245,15 +266,17 @@ namespace XrayEngine
         vulkanRHI->CommandSetScissor(commandBuffer, 0, {vulkanRHI->GetSwapchainInfo().scissor});
 
         vulkanRHI->CommandBindPipeline(commandBuffer, vk::PipelineBindPoint::eGraphics,
-                                        renderPipelines[eRenderPipelineTypeEmptyPostProcess].pipeline);
+                                        renderPipelines[eRenderPipelineTypeFXAA].pipeline);
 
         vulkanRHI->CommandBindDescriptorSet(commandBuffer, vk::PipelineBindPoint::eGraphics,
-                                            renderPipelines[eRenderPipelineTypeEmptyPostProcess].layout, 0,
-                                            {descriptorSets[eDescriptorSetLayoutEmptyPostProcess]},
+                                            renderPipelines[eRenderPipelineTypeFXAA].layout, 0,
+                                            {pingPongDescriptorSets[renderResource->currentRenderTarget][eDescriptorSetLayoutFXAA]},
                                             {});
 
         vulkanRHI->CommandDraw(commandBuffer, 3, 1, 0, 0);
 
         vulkanRHI->CommandEndRenderPass(commandBuffer);
+
+        renderResource->SwapRenderTarget();
     }
 }

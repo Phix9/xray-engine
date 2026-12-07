@@ -25,6 +25,7 @@ namespace XrayEngine
         std::free(defaultTextureData.pixels);
 
         CreateChromaticsResource();
+        CreateFXAAResource();
     }
 
     void RenderResource::Quit()
@@ -83,6 +84,11 @@ namespace XrayEngine
         if (chromaticsResource.colorLUTSampler)
         {
             vulkanRHI->DestroySampler(chromaticsResource.colorLUTSampler);
+        }
+
+        if (fxaaResource.FXAASampler)
+        {
+            vulkanRHI->DestroySampler(fxaaResource.FXAASampler);
         }
 
         if (sampler)
@@ -192,6 +198,16 @@ namespace XrayEngine
 
         (*reinterpret_cast<MeshPerFrameStorageBufferObject *>(
             reinterpret_cast<uintptr_t>(storage.mappedMemory) + perFrameDynamicOffset)) = meshPerFrameStorageBufferObject;
+    }
+
+    void RenderResource::ResetRenderTarget()
+    {
+        currentRenderTarget = eRenderTargetOdd;
+    }
+
+    void RenderResource::SwapRenderTarget()
+    {
+        currentRenderTarget = static_cast<RenderTarget>(currentRenderTarget ^ 1);
     }
 
     void RenderResource::UpdatePerFramebuffer(std::shared_ptr<RenderScene> renderScene, std::shared_ptr<RenderCamera> camera)
@@ -331,36 +347,39 @@ namespace XrayEngine
 
         // Color attachment
         {
-            framebufferAttachments[eRenderPassAttachmentColor].format = vk::Format::eR16G16B16A16Sfloat;
+            for (int i = eRenderPassAttachmentColorOdd; i <= eRenderPassAttachmentColorEven; i++)
+            {
+                framebufferAttachments[i].format = vk::Format::eR16G16B16A16Sfloat;
 
-            vk::ImageCreateInfo imageCreateInfo;
-            imageCreateInfo.setImageType(vk::ImageType::e2D)
-                .setArrayLayers(1)
-                .setMipLevels(1)
-                .setExtent({vulkanRHI->GetSwapchainInfo().extent.width, vulkanRHI->GetSwapchainInfo().extent.height, 1})
-                .setFormat(framebufferAttachments[eRenderPassAttachmentColor].format)
-                .setTiling(vk::ImageTiling::eOptimal)
-                .setInitialLayout(vk::ImageLayout::eUndefined)
-                .setUsage(vk::ImageUsageFlagBits::eColorAttachment |
-                          vk::ImageUsageFlagBits::eSampled)
-                .setSamples(vk::SampleCountFlagBits::e1);
+                vk::ImageCreateInfo imageCreateInfo;
+                imageCreateInfo.setImageType(vk::ImageType::e2D)
+                    .setArrayLayers(1)
+                    .setMipLevels(1)
+                    .setExtent({vulkanRHI->GetSwapchainInfo().extent.width, vulkanRHI->GetSwapchainInfo().extent.height, 1})
+                    .setFormat(framebufferAttachments[i].format)
+                    .setTiling(vk::ImageTiling::eOptimal)
+                    .setInitialLayout(vk::ImageLayout::eUndefined)
+                    .setUsage(vk::ImageUsageFlagBits::eColorAttachment |
+                              vk::ImageUsageFlagBits::eSampled)
+                    .setSamples(vk::SampleCountFlagBits::e1);
 
-            framebufferAttachments[eRenderPassAttachmentColor].image = vulkanRHI->CreateImage(imageCreateInfo, vk::MemoryPropertyFlagBits::eDeviceLocal, framebufferAttachments[eRenderPassAttachmentColor].memory);
+                framebufferAttachments[i].image = vulkanRHI->CreateImage(imageCreateInfo, vk::MemoryPropertyFlagBits::eDeviceLocal, framebufferAttachments[i].memory);
 
-            vk::ImageSubresourceRange range;
-            range.setAspectMask(vk::ImageAspectFlagBits::eColor)
-                .setBaseArrayLayer(0)
-                .setLayerCount(1)
-                .setLevelCount(1)
-                .setBaseMipLevel(0);
+                vk::ImageSubresourceRange range;
+                range.setAspectMask(vk::ImageAspectFlagBits::eColor)
+                    .setBaseArrayLayer(0)
+                    .setLayerCount(1)
+                    .setLevelCount(1)
+                    .setBaseMipLevel(0);
 
-            vk::ImageViewCreateInfo imageViewCreateInfo;
-            imageViewCreateInfo.setImage(framebufferAttachments[eRenderPassAttachmentColor].image)
-                .setViewType(vk::ImageViewType::e2D)
-                .setFormat(framebufferAttachments[eRenderPassAttachmentColor].format)
-                .setSubresourceRange(range);
+                vk::ImageViewCreateInfo imageViewCreateInfo;
+                imageViewCreateInfo.setImage(framebufferAttachments[i].image)
+                    .setViewType(vk::ImageViewType::e2D)
+                    .setFormat(framebufferAttachments[i].format)
+                    .setSubresourceRange(range);
 
-            framebufferAttachments[eRenderPassAttachmentColor].imageView = vulkanRHI->CreateImageView(imageViewCreateInfo);
+                framebufferAttachments[i].imageView = vulkanRHI->CreateImageView(imageViewCreateInfo);
+            }
         }
 
         // G buffers
@@ -805,6 +824,22 @@ namespace XrayEngine
             .setCompareEnable(false)
             .setUnnormalizedCoordinates(false);
         chromaticsResource.colorLUTSampler = vulkanRHI->CreateSampler(samplerCreateInfo);
+    }
+
+    void RenderResource::CreateFXAAResource()
+    {
+        vk::SamplerCreateInfo samplerCreateInfo;
+        samplerCreateInfo.setMagFilter(vk::Filter::eLinear)
+            .setMinFilter(vk::Filter::eLinear)
+            .setMipmapMode(vk::SamplerMipmapMode::eNearest)
+            .setAddressModeU(vk::SamplerAddressMode::eClampToEdge)
+            .setAddressModeV(vk::SamplerAddressMode::eClampToEdge)
+            .setAddressModeW(vk::SamplerAddressMode::eClampToEdge)
+            .setAnisotropyEnable(false)
+            .setCompareEnable(false)
+            .setUnnormalizedCoordinates(false);
+
+        fxaaResource.FXAASampler = vulkanRHI->CreateSampler(samplerCreateInfo);
     }
 
     MaterialLayout RenderResource::CreateDeferredLightingMaterialLayout(const MaterialData& materialData)

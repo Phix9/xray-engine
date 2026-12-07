@@ -30,7 +30,7 @@ namespace XrayEngine
     private:
         void SetupRenderPass();
         void SetupPipelines();
-        void SetupSwapchainFramebuffers();
+        void SetupPostProcessFramebuffers();
         void SetupDescriptorSetLayout();
         void SetupDescriptorSet();
     };
